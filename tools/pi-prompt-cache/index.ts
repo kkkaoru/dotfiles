@@ -33,6 +33,8 @@ interface Session extends Opened {
   pending: Part;
   /** Whether a miss with an unchanged prefix was already reported in this session. */
   reported: boolean;
+  /** Whether the previous request reported cached tokens, so losing them is a drop. */
+  warm: boolean;
 }
 
 interface Held extends Opened {
@@ -145,6 +147,7 @@ async function open(context: ExtensionContext): Promise<Session> {
     pending: null,
     previous: undefined,
     reported: false,
+    warm: false,
   };
 }
 
@@ -200,6 +203,9 @@ export default function promptCacheExtension(pi: ExtensionAPI): void {
       return;
     }
     active.pending = null;
+    // Nothing is dropped when no earlier reply was cached: an uncached prefix is then just cold.
+    const { warm } = active;
+    active.warm = row.cached > 0;
     active.ledger = record(active.ledger, row);
     active.store.save(active.ledger);
     context.ui.setStatus(STATUS_KEY, statusText(active.ledger));
@@ -211,7 +217,7 @@ export default function promptCacheExtension(pi: ExtensionAPI): void {
         `Cache break: ${String(row.prompt)} tokens recomputed after the ${row.part} changed.`,
         "info",
       );
-    } else if (!active.reported) {
+    } else if (warm && !active.reported) {
       active.reported = true;
       context.ui.notify(
         `Cache miss: ${String(row.prompt)} tokens recomputed although the prefix was unchanged; the provider dropped it.`,

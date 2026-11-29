@@ -107,6 +107,13 @@ test("a provider that drops an unchanged prefix is reported once", async () => {
   );
 });
 
+test("a first request that comes back mostly uncached is not called a drop", async () => {
+  const box = await start();
+  await box.run("before_provider_request", request([{ role: "user", content: "a" }]));
+  await box.run("message_end", answer(16_640, 2240));
+  expect(box.notify).not.toHaveBeenCalled();
+});
+
 test("a small prompt, a user message and a reply without usage are ignored", async () => {
   const box = await start();
   await box.run("before_provider_request", request([{ role: "user", content: "a" }]));

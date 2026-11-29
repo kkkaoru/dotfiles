@@ -14,7 +14,8 @@ A line appears in the chat when a prompt of 8000 tokens or more came back mostly
 - `Cache miss: … although the prefix was unchanged; the provider dropped it.` — nothing in the
   request changed, so the entry was evicted or the request landed on another instance. This one is a
   warning, because it is the only case that costs tokens for no reason. Reported once per session,
-  because repeating it would only repeat the same fact.
+  because repeating it would only repeat the same fact. It is not reported for a session's first
+  request, or for one whose previous reply came back with nothing cached: there was no entry to drop.
 
 The prefix is fingerprinted as four parts — model, system prompt, tool definitions, and the messages
 — so a normal turn (which only appends) never counts as a change, and switching model is named as
