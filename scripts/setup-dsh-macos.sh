@@ -14,10 +14,11 @@
 #      docs/plamo-translate-macos-versions.md).
 #   3. The dsh-plamo-translate plugin in every profile that mounts a
 #      sessionController (desktop, web). Headless mounts none.
-#   4. A report on the trajectory (timelines) view. It needs no install: the
-#      shipped @deepseek-ai/dsh-web-app bundle already inserts
-#      @deepseek-ai/dsh-client-ui-trajectory, so the session header shows the
-#      軌跡 tab. The check below only proves the bundle is present.
+#   4. Timeline (experimental task tree), from the vendored build in
+#      tools/dsh-timeline. The bundle's own cordis.patch.yml inserts row
+#      timeline-experimental, so listing the bundle in dsh.profile.bundles is
+#      the same switch the Plugins -> More -> Timeline toggle flips; nothing
+#      needs a click. The 軌跡 tab is a different, already-shipped feature.
 #
 # Idempotent: every step reads the state it would create first.
 set -euo pipefail
@@ -76,15 +77,34 @@ else
   say "locale: warning, no ja preference in the home patch"
 fi
 
-# 5. Timelines: mounted by the web-app bundle that the desktop profile already lists.
-if dsh plugin --profile desktop why @deepseek-ai/dsh-web-app >/dev/null 2>&1; then
-  say "timelines: the desktop profile resolves @deepseek-ai/dsh-web-app, which inserts ui-trajectory"
-else
-  say "timelines: warning, could not resolve @deepseek-ai/dsh-web-app for the desktop profile"
-fi
+# 5. Timeline: link the vendored bundle and list it, which mounts its row.
+#    `dsh plugin add` runs pnpm and trips a pnpm store mismatch on machines whose
+#    profile node_modules came from another store, so the manifest is edited
+#    directly; the values it writes are the ones that command would write.
+TIMELINE="$REPO/tools/dsh-timeline"
+for profile in desktop web; do
+  dir="$DSH_HOME/profiles/$profile"
+  manifest="$dir/package.json"
+  [ -f "$manifest" ] || continue
+  grep -q '"@deepseek-ai/dsh-web-app"' "$manifest" \
+    || { say "timeline: $profile mounts no web-app bundle, skipped"; continue; }
+  node - "$manifest" "$TIMELINE" <<'JS'
+const fs = require('node:fs')
+const [manifestPath, target] = process.argv.slice(2)
+const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+manifest.dependencies = { ...manifest.dependencies, '@deepseek-ai/dsh-timeline': `link:${target}` }
+const bundles = manifest.dsh?.profile?.bundles ?? []
+manifest.dsh = { ...manifest.dsh, profile: { ...manifest.dsh?.profile, bundles: bundles.includes('@deepseek-ai/dsh-timeline') ? bundles : [...bundles, '@deepseek-ai/dsh-timeline'] } }
+fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
+JS
+  mkdir -p "$dir/node_modules/@deepseek-ai"
+  ln -sfn "$TIMELINE" "$dir/node_modules/@deepseek-ai/dsh-timeline"
+  say "timeline: enabled in $profile"
+done
 
 say ""
 say "Done. Start the app, then confirm:"
-say "  - the session header shows チャット / 軌跡 (trajectories)"
+say "  - Plugins lists タイムライン with its toggle already on (no click needed)"
+say "  - a multi-step task shows a task tree and progress bar above the message box"
 say "  - curl -s -X POST -H 'content-type: application/json' -d '{\"text\":\"Hello there\"}' http://127.0.0.1:<port>/dsh-plamo-translate/translate"
 say "  - lsof -nP -iTCP | grep -i otel   # must print nothing"
