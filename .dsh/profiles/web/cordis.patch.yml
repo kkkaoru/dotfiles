@@ -7,3 +7,25 @@
     providers:
       opencode-go:
         apiKeyEnv: OPENCODE_GO_API_KEY
+      cloudflare-ai-gateway:
+        displayName: Cloudflare AI Gateway
+        apiKeyEnv: CLOUDFLARE_API_KEY
+        api: openai-completions
+        baseURL: https://gateway.ai.cloudflare.com/v1/78109ec18c7c85b194b19fb32e3bb149/pi-agent/compat
+        headers:
+          x-session-affinity: pi-agent
+        compat:
+          supportsStore: false
+          supportsReasoningEffort: false
+          maxTokensField: max_tokens
+          requiresReasoningContentOnAssistantMessages: true
+          thinkingFormat: deepseek
+        models:
+          - id: workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017
+            name: DeepSeek V4.1 Flash 1017
+            contextWindow: 262144
+            input: [text, image]
+            reasoningEfforts:
+              off: null
+              high: high
+              max: max

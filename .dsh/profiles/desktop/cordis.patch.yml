@@ -23,8 +23,8 @@
 - id: agent-default-model
   name: "@deepseek-ai/dsh-agent-default-model"
   config:
-    provider: anthropic
-    model: claude-opus-5-5
+    provider: cloudflare-ai-gateway
+    model: workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017
 - id: llm-pi-ai
   name: "@deepseek-ai/dsh-llm-pi-ai"
   config:
@@ -41,6 +41,28 @@
         models:
           - id: deepseek-v4.1-flash:1017
             name: deepseek-v4.1-flash:1017
+      cloudflare-ai-gateway:
+        displayName: Cloudflare AI Gateway
+        apiKeyEnv: CLOUDFLARE_API_KEY
+        api: openai-completions
+        baseURL: https://gateway.ai.cloudflare.com/v1/78109ec18c7c85b194b19fb32e3bb149/pi-agent/compat
+        headers:
+          x-session-affinity: pi-agent
+        compat:
+          supportsStore: false
+          supportsReasoningEffort: false
+          maxTokensField: max_tokens
+          requiresReasoningContentOnAssistantMessages: true
+          thinkingFormat: deepseek
+        models:
+          - id: workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017
+            name: DeepSeek V4.1 Flash 1017
+            contextWindow: 262144
+            input: [ text, image ]
+            reasoningEfforts:
+              off: null
+              high: high
+              max: max
 - id: permission
   name: "@deepseek-ai/dsh-permission-presets"
   config:
