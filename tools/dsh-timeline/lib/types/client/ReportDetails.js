@@ -1,0 +1,19 @@
+import { jsx as _jsx, Fragment as _Fragment, jsxs as _jsxs } from "react/jsx-runtime";
+import { Button, IconListPenOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives';
+import { formatDuration, formatPeriod, savedPeriod } from "../periods.js";
+import { DetailHeader } from "./DetailHeader.js";
+import { AnnotationEditor, Annotations, useAnnotationDraft } from "./Annotations.js";
+/** Short report content, with actual duration and links to the included reports. */
+export function ReportDetails({ view, locale = 'en', reportId, openReport, back, annotate, annotationDraft, t, }) {
+    const draft = useAnnotationDraft(annotationDraft);
+    const noteOpen = draft.draft.open;
+    const report = view.reports.find(item => item.id === reportId);
+    const period = report === undefined ? undefined : savedPeriod(report);
+    return (_jsx("section", { className: "timeline-details timeline-summary timeline-detail-layout", "data-level": report?.level, "aria-label": t('details'), children: report === undefined ? (_jsxs(_Fragment, { children: [_jsx(DetailHeader, { title: t('details'), back: back, t: t }), _jsx("p", { className: "timeline-muted", children: t('selectReport') })] })) : (_jsxs(_Fragment, { children: [_jsx(DetailHeader, { title: `${t('rollup')} · ${t('level')} ${report.level + 1}`, back: back, t: t, children: _jsx("span", { className: "timeline-muted", children: formatDuration(report.end - report.start) }) }), _jsxs("div", { className: "timeline-detail-scroll", children: [_jsxs("p", { className: "timeline-muted", children: [_jsx("time", { dateTime: new Date(report.start).toISOString(), children: new Date(report.start).toLocaleString(locale) }), ' ', "\u2013", ' ', _jsx("time", { dateTime: new Date(report.end).toISOString(), children: new Date(report.end).toLocaleString(locale) })] }), _jsxs("p", { className: "timeline-report-meta", children: [report.toolCount, " ", t('toolCalls'), period === undefined ? null : ` · ${t('savedPeriod')}: ${formatPeriod(period)}`, report.workMs === undefined || report.workMs === period
+                                    ? null
+                                    : ` · ${t('coveredWork')}: ${formatDuration(report.workMs)}`] }), ['progress', 'uncertainties', 'userActions'].map(key => report.summary[key].length === 0 ? null : (_jsxs("section", { "data-section": key, children: [_jsx("h4", { children: t(key === 'progress' ? 'reportProgress' : key) }), _jsx("ul", { children: report.summary[key].map(line => (_jsx("li", { children: line }, line))) })] }, key))), report.children.length === 0 ? null : (_jsxs("details", { children: [_jsxs("summary", { children: [t('children'), " \u00B7 ", report.children.length] }), report.children.map((id) => {
+                                    const child = view.reports.find(item => item.id === id);
+                                    return child === undefined ? null : (_jsxs("button", { className: "timeline-report-link", "data-report-id": id, "data-level": child.level, onClick: () => { openReport(id); }, children: [_jsx("span", { className: "timeline-level-dot" }), child.summary.progress[0]] }, id));
+                                })] })), _jsx(Annotations, { locale: locale, annotations: view.annotations.filter(annotation => annotation.target.kind === 'report' && annotation.target.report === report.id), t: t })] }), _jsxs("footer", { className: "timeline-detail-actions", children: [_jsx(AnnotationEditor, { target: { kind: 'report', report: report.id }, ...draft, save: annotate, t: t }), _jsxs(Button, { className: "timeline-task-action timeline-report-note", "aria-pressed": noteOpen, "aria-expanded": noteOpen, onClick: () => { draft.update({ open: !noteOpen }); }, children: [_jsx(IconListPenOutlineRegular, { size: 18 }), _jsx("span", { children: t('addAnnotation') })] })] })] })) }));
+}
+//# sourceMappingURL=ReportDetails.js.map
