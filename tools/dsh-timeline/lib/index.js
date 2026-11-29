@@ -2,7 +2,7 @@ import { HarnessError } from "@deepseek-ai/dsh-error";
 import Schema from "@deepseek-ai/schemastery";
 import { ZodError, z } from "zod";
 import { appendPluginRecord, pluginRecordOf } from "@deepseek-ai/dsh-session";
-import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
+import { randomUUID } from "node:crypto";
 import { createHash } from "node:crypto";
 import { defineTool } from "@deepseek-ai/dsh-tools";
 import assert from "node:assert/strict";
