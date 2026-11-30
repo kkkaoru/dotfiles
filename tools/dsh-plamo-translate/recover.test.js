@@ -11,10 +11,12 @@ import {
 /** A stored session holding the given events, read the way the host reads one. */
 function persistence(events) {
   return {
-    async stat() { return { eventCount: events.length } },
     async open() {
       return {
-        async read(offset, length) { return { events: events.slice(offset, offset + length) } },
+        // Mirrors the jsonl handle: an omitted length means the whole log.
+        async read(offset = 0, length = Number.MAX_SAFE_INTEGER) {
+          return { events: events.slice(offset, offset + length) }
+        },
         async close() {},
       }
     },

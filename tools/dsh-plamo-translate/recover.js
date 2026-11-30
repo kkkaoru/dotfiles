@@ -42,12 +42,12 @@ export async function recallActiveSession(file = STATE_FILE) {
  * @param sessionId - session to read.
  */
 export async function lastEventOf(persistence, sessionId) {
-  const count = (await persistence.stat(sessionId))?.eventCount ?? 0
-  if (count === 0) return undefined
   const handle = await persistence.open(sessionId, 'read')
   try {
-    const { events } = await handle.read(count - 1, 1)
-    return events[events.length - 1]
+    // `stat` carries no event count on the jsonl backend, so the log is read and
+    // its tail taken; an omitted length means the whole log.
+    const { events } = await handle.read()
+    return events.length === 0 ? undefined : events[events.length - 1]
   } finally {
     await handle.close()
   }
