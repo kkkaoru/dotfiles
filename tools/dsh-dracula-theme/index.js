@@ -29,6 +29,8 @@ const CSS = `
 html body,
 html body[data-ds-dark-theme] {
   color-scheme: dark;
+  /* One family for Latin and Japanese, from the installed variable Noto Sans JP. */
+  font-family: "Noto Sans JP", system-ui, sans-serif;
 
   --dsw-alias-bg-base: ${BACKGROUND};
   --dsw-alias-bg-document-preview: ${BACKGROUND};
