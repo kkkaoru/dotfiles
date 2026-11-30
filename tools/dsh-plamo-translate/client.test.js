@@ -142,3 +142,24 @@ test('the page is forced onto a Japanese font stack', () => {
   assert.match(created[0].textContent, /Hiragino Sans/)
   assert.match(created[0].textContent, /--dsw-font-family/)
 })
+
+test('paths and code are left exactly as authored', () => {
+  // The local model rewrites a path into prose, so a node holding one is never
+  // sent. Both the attachment path the user pastes and fenced code count.
+  const verbatim = [
+    '/var/folders/x9/_kzllm216dv842h4t1xp4t_h0000gn/T/pi-clipboard-d0c24e8c-e2de-4e5e-8f23-e57058f8b141.png',
+    '////x9/_kzllm216dv842h4t1xp4t_h0000gn/T/pi-clipboard-d0c24e8c-e2de-4e5e-8f23-e57058f8b141.png',
+    'see https://example.com/x for details',
+    'open src/index.ts',
+    'C:\\Users\\me\\notes.md',
+    './tools/dsh-plamo-translate/client.js',
+  ]
+  const prose = [
+    'Resolve the issue where the display is broken.',
+    'He said yes, or no.',
+    'This is ordinary English prose.',
+    'It is 62.50% done, 15 turns and 939 steps.',
+  ]
+  for (const text of verbatim) assert.equal(client.test.looksVerbatim(text), true, `should be verbatim: ${text}`)
+  for (const text of prose) assert.equal(client.test.looksVerbatim(text), false, `should be translated: ${text}`)
+})

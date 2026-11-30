@@ -483,7 +483,15 @@ function bundleFactory(require) {
       translating = next.catch(() => null)
       return next
     }
-    const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'CODE', 'PRE', 'TEXTAREA', 'INPUT'])
+    /** Any element whose subtree is authored text the user copies, not prose. */
+    const SKIP_SELECTOR = 'script, style, code, pre, textarea, input'
+    /**
+     * Paths, URLs and file names are content the user copies, and the local model
+     * rewrites them (it turned `/var/folders/…/pi-clipboard-….png` into prose), so
+     * a node holding one is left exactly as authored.
+     */
+    const VERBATIM = /(?:^|[\s("'`])(?:~\/|\/|[A-Za-z]:\\|https?:\/\/)\S|\S+\.(?:png|jpe?g|gif|webp|json|jsonl|ya?ml|toml|ts|tsx|js|mjs|py|sh|md|txt|csv|zst|log)\b/u
+    const looksVerbatim = (text) => VERBATIM.test(text)
     const LATIN = /[A-Za-z]/
     // Warm the model answers in ~0.3s (18s only while it loads), so a pass can
     // take a dozen strings; four was sized for the cold number and left the
@@ -501,9 +509,12 @@ function bundleFactory(require) {
     /** Whether this text node still shows English that wants translating. */
     function wantsTranslation(node) {
       const parent = node.parentElement
-      if (parent === null || SKIP_TAGS.has(parent.tagName)) return false
+      // `closest`, not just the parent: a fenced block is `<pre><code><span>`, so
+      // the text node's own parent is a span and the code was translated.
+      if (parent === null || parent.closest(SKIP_SELECTOR) !== null) return false
       const text = node.nodeValue?.trim() ?? ''
       if (text.length < 2 || !LATIN.test(text)) return false
+      if (looksVerbatim(text)) return false
       if ((RETRY_AT.get(node) ?? 0) > Date.now()) return false
       return SETTLED.get(node) !== node.nodeValue
     }
@@ -564,7 +575,9 @@ function bundleFactory(require) {
         done += 1
       }
       const left = nodes.reduce((count, node) => (wantsTranslation(node) ? count + 1 : count), 0)
-      if (done > 0 || left > 0) diag('dom-ok', { count: done, left })
+      // Counted so the live page proves paths and code are being left alone.
+      const verbatim = nodes.reduce((count, node) => (looksVerbatim(node.nodeValue?.trim() ?? '') ? count + 1 : count), 0)
+      if (done > 0 || left > 0 || verbatim > 0) diag('dom-ok', { count: done, left, verbatim })
       return done
     }
 
@@ -665,7 +678,7 @@ function bundleFactory(require) {
     exports.test = {
       japanese, AssistantBody, AssistantShell, ReplyBody, TranslatedText,
       cache, live, publish, subscribe, watchBuild, swapTo, slotOr, dumpSlots,
-      translateDisplay, startDomTranslation, forceJapaneseFont, JP_FONT_TEXT,
+      translateDisplay, startDomTranslation, forceJapaneseFont, JP_FONT_TEXT, looksVerbatim,
     }
     return module.exports
 }
