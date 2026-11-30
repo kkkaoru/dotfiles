@@ -45,3 +45,10 @@
         args:
           - serve
           - --mcp
+
+# The interface is Japanese everywhere. The Language row still writes the
+# reader's pick into the profile layer, but this home layer outranks it, so the
+# UI stays Japanese after any stray click.
+- id: locale
+  config:
+    preference: ja
