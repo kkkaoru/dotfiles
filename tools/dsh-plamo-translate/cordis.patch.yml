@@ -1,0 +1,9 @@
+# The dsh-plamo-translate bundle layer: one row referencing this package, so the
+# row's `name` resolves through the profile that installed the bundle.
+- insert:
+    - id: plamo-translate
+      name: dsh-plamo-translate
+      config:
+        # The local PLaMo server this bundle starts itself when nothing answers.
+        endpoint: http://127.0.0.1:18555
+        promptLanguage: en
