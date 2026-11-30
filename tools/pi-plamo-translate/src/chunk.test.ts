@@ -1,6 +1,6 @@
 // This TypeScript file is executed with Bun.
 import { expect, test } from "vitest";
-import { plamoPrompt } from "../../claude-plamo-translate/hooks/translate.ts";
+import { plamoPrompt } from "./plamo.ts";
 import { pack, plan, tokenCounts, units } from "./chunk.ts";
 import type { ResponseLike } from "./server.ts";
 

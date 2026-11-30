@@ -10,7 +10,7 @@
 // time so each latency belongs to its own chunk, and it runs under Bun, which supplies the globals
 // this package's Node-free lint config does not declare.
 
-import { plamoPrompt } from "../../claude-plamo-translate/hooks/translate.ts";
+import { plamoPrompt } from "../src/plamo.ts";
 import { plan, tokenCounts, type Post } from "../src/chunk.ts";
 import { completionText, type ResponseLike } from "../src/server.ts";
 

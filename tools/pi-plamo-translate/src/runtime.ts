@@ -7,7 +7,7 @@ import type {
   MarkdownTransformContext,
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
-import type { Translator } from "../../claude-plamo-translate/hooks/translate.ts";
+import type { Translator } from "./plamo.ts";
 import { translateFast } from "./fast.ts";
 import {
   assistantTexts,

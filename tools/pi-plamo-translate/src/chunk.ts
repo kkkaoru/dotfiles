@@ -3,7 +3,7 @@
 // The counts come from the server's /v1/tokenize, so nothing here estimates from characters: a
 // Japanese character is about one token, and a 4-tokens-per-character guess halves the chunk.
 
-import { plamoPrompt } from "../../claude-plamo-translate/hooks/translate.ts";
+import { plamoPrompt } from "./plamo.ts";
 import type { ResponseLike } from "./server.ts";
 import { isRecord } from "./settings.ts";
 

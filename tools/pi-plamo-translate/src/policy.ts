@@ -5,7 +5,7 @@ import type {
   InputSource,
   MarkdownMessageType,
 } from "@earendil-works/pi-coding-agent";
-import { isInLanguage } from "../../claude-plamo-translate/hooks/translate.ts";
+import { isInLanguage } from "./plamo.ts";
 
 export const OFF = "off";
 export const SECTION_NAME = "plamo-translate";

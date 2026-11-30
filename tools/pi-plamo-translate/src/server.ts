@@ -1,6 +1,5 @@
 // This TypeScript file is executed with Bun.
-import { newestFirst } from "../../claude-plamo-translate/hooks/queue.ts";
-import { plamoPrompt } from "../../claude-plamo-translate/hooks/translate.ts";
+import { newestFirst, plamoPrompt } from "./plamo.ts";
 import { plan, type Post } from "./chunk.ts";
 import { isRecord } from "./settings.ts";
 

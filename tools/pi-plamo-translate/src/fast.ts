@@ -1,10 +1,5 @@
 // This TypeScript file is executed with Bun.
-import {
-  fencedLines,
-  translateMarkdown,
-  translateProse,
-  type Translator,
-} from "../../claude-plamo-translate/hooks/translate.ts";
+import { fencedLines, translateMarkdown, translateProse, type Translator } from "./plamo.ts";
 
 const MARKER = /^(\s*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+|>\s*)*)(.+)$/u;
 const CHUNK_LINES = 2;
