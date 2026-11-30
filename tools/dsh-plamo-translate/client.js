@@ -569,10 +569,10 @@ function bundleFactory(require) {
     }
 
     /**
-     * macOS's Japanese faces, ahead of the Chinese ones the theme falls back to.
-     * `Hiragino Sans` ships with macOS; the rest cover an install without it.
+     * The system font first, so Latin keeps SF Pro's shapes; it carries no CJK
+     * glyphs, so every Han character falls to the Japanese faces that follow.
      */
-    const JP_FONT_TEXT = "'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Noto Sans JP', 'Yu Gothic', Meiryo, 'PingFang SC', sans-serif"
+    const JP_FONT_TEXT = "-apple-system, BlinkMacSystemFont, 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Noto Sans JP', 'Yu Gothic', Meiryo, 'PingFang SC', sans-serif"
     /** The same, for code: the built-in code stack also ends in Chinese faces. */
     const JP_FONT_CODE = "'SF Mono', 'Hiragino Sans', 'Noto Sans JP', Menlo, 'PingFang SC', monospace"
     const FONT_STYLE_ID = 'plamo-translate-font'
