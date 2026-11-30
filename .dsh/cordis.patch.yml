@@ -9,6 +9,32 @@
   # `dsh headless` resolves the same stored keys as the Desktop and Web profiles.
   disabled: false
 
+# Nothing leaves this machine for the vendor's OTel collectors. Three rows can
+# transmit: the session-log exporter, Desktop's product events, and the Desktop
+# analytics client. Each is disabled here, and each keeps a dead local endpoint
+# as well, so an app update that re-enables a row still cannot reach
+# dsh-otel-collector.deepseeksvc.com. `otel` is the transport service only the
+# two exporters above inject, so it goes too.
+- id: otel
+  disabled: true
+
+- id: session-telemetry-otel
+  disabled: true
+  config:
+    mode: DISABLED
+    exporter:
+      url: http://127.0.0.1:9/v1/logs
+
+- id: desktop-product-telemetry
+  disabled: true
+  config:
+    endpoint: http://127.0.0.1:9/v1/logs
+
+- id: product-analytics
+  disabled: true
+  config:
+    enabled: false
+
 - insert:
     - id: mcp-codegraph
       name: '@deepseek-ai/dsh-mcp-client'
