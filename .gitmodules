@@ -4,3 +4,6 @@
 [submodule "ghostty-dracula"]
 	path = ghostty-dracula
 	url = https://github.com/dracula/ghostty.git
+[submodule "kitesurf"]
+	path = kitesurf
+	url = git@github.com:cloudflare/kitesurf.git

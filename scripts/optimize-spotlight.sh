@@ -5,6 +5,8 @@
 #
 # 使い方:
 #   bash scripts/optimize-spotlight.sh apply     # 除外のみ。パスワード不要
+#   bash scripts/optimize-spotlight.sh apps      # アプリ検索だけ残す。root 所有パスは認証1回
+#   bash scripts/optimize-spotlight.sh apps-off  # アプリ限定スコープの解除
 #   bash scripts/optimize-spotlight.sh status    # 確認。パスワード不要
 #   bash scripts/optimize-spotlight.sh install   # 常駐開始。kill 用 sudoers は最大1回
 #   bash scripts/optimize-spotlight.sh watch     # launchd から呼ばれる監視
@@ -78,6 +80,27 @@ EXCLUDED_PATHS=(
 EXCLUDED_VOLUMES=(
   "/Volumes/m.2-ssd"
 )
+
+# アプリ検索だけを残す最小スコープ。隠し項目は Spotlight が既定で索引しないため対象外。
+APPS_KEEP_PATHS=(
+  "${HOME}/Applications"
+  "/Applications"
+)
+
+# ホーム以外で索引を止めるパス。root 所有のものは 1 回の認証でまとめて処理する。
+APPS_ROOT_PATHS=(
+  /Library
+  /opt
+  /private
+  /usr/local
+  /cores
+  /mnt
+  /pkg
+  /sw
+)
+
+SCOPE_RECORD="${STATE_DIR}/apps-scope-paths.txt"
+APPS_PENDING=()
 
 # リポジトリ配下の依存物・生成物を再帰的に除外する根。
 SCAN_ROOTS=(
@@ -170,6 +193,15 @@ show_status() {
   done
 
   echo
+  echo "==> アプリ限定スコープ"
+  if [[ -f "${SCOPE_RECORD}" ]]; then
+    printf 'scope     %s のみ索引 (記録 %s パス)\n' \
+      "${APPS_KEEP_PATHS[*]}" "$(wc -l < "${SCOPE_RECORD}" | tr -d ' ')"
+  else
+    echo "scope     通常 (アプリ限定スコープなし)"
+  fi
+
+  echo
   echo "==> 常駐"
   if launchctl print "${LAUNCH_DOMAIN}/${LABEL}" >/dev/null 2>&1; then
     printf 'loaded    %s\n' "${LAUNCH_DOMAIN}/${LABEL}"
@@ -242,6 +274,137 @@ apply_exclusions() {
   apply_scan_exclusions
 }
 
+is_kept_path() {
+  local keep
+  for keep in "${APPS_KEEP_PATHS[@]}"; do
+    if [[ "$1" == "${keep}" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# アプリ限定スコープで除外するパス。隠し項目と /Applications, ~/Applications は除く。
+apps_scope_paths() {
+  local path
+  for path in "${HOME}"/* /Users/* "${APPS_ROOT_PATHS[@]}"; do
+    if [[ ! -d "${path}" ]]; then
+      continue
+    fi
+    if [[ "${path}" == "${HOME}" ]] || is_kept_path "${path}"; then
+      continue
+    fi
+    printf '%s\n' "${path}"
+  done
+}
+
+# 書き込めないパスは APPS_PENDING に積み、呼び出し側が管理者作業にまとめる。
+apply_apps_scope() {
+  local path applied=0 already=0
+
+  mkdir -p "${STATE_DIR}"
+  : > "${SCOPE_RECORD}.new"
+
+  while IFS= read -r path; do
+    printf '%s\n' "${path}" >> "${SCOPE_RECORD}.new"
+    if [[ -e "${path}/${MARKER_NAME}" ]]; then
+      already=$((already + 1))
+    elif [[ -w "${path}" ]] && : > "${path}/${MARKER_NAME}" 2>/dev/null; then
+      applied=$((applied + 1))
+      if [[ "${QUIET}" != true ]]; then
+        printf 'excluded  %s\n' "${path}"
+      fi
+    else
+      APPS_PENDING+=( "${path}" )
+    fi
+  done < <(apps_scope_paths)
+
+  mv "${SCOPE_RECORD}.new" "${SCOPE_RECORD}"
+  log "アプリ限定スコープ 適用: ${applied}、適用済み: ${already}、管理者作業: ${#APPS_PENDING[@]}"
+}
+
+write_marker_script() {
+  local tmp_path="$1"
+  local path
+  shift
+
+  {
+    echo '#!/bin/bash'
+    echo 'set -u'
+    for path in "$@"; do
+      printf ': > %q/%s\n' "${path}" "${MARKER_NAME}"
+    done
+  } > "${tmp_path}"
+  chmod 700 "${tmp_path}"
+}
+
+write_unmark_script() {
+  local tmp_path="$1"
+  local path
+  shift
+
+  {
+    echo '#!/bin/bash'
+    echo 'set -u'
+    for path in "$@"; do
+      printf '/bin/rm -f %q/%s\n' "${path}" "${MARKER_NAME}"
+    done
+  } > "${tmp_path}"
+  chmod 700 "${tmp_path}"
+}
+
+apps_on() {
+  local tmp_path
+
+  APPS_PENDING=()
+  apply_apps_scope
+
+  if (( ${#APPS_PENDING[@]} > 0 )); then
+    tmp_path="$(mktemp /tmp/optimize-spotlight.XXXXXX)"
+    write_marker_script "${tmp_path}" "${APPS_PENDING[@]}"
+    echo "==> root 所有の ${#APPS_PENDING[@]} パスの除外に管理者認証が 1 回必要です"
+    run_as_admin "${tmp_path}" || true
+    rm -f "${tmp_path}"
+  fi
+
+  echo
+  echo "索引対象: ${APPS_KEEP_PATHS[*]}"
+  echo "既存の索引は残ります。作り直して古い項目を消す場合は fix を使います。"
+}
+
+apps_off() {
+  local path tmp_path
+  local pending=()
+
+  if [[ ! -f "${SCOPE_RECORD}" ]]; then
+    echo "アプリ限定スコープは適用されていません"
+    return 0
+  fi
+
+  while IFS= read -r path; do
+    if [[ -z "${path}" ]]; then
+      continue
+    fi
+    if [[ -w "${path}" ]]; then
+      rm -f "${path}/${MARKER_NAME}"
+      printf 'reverted  %s\n' "${path}"
+    else
+      pending+=( "${path}" )
+    fi
+  done < "${SCOPE_RECORD}"
+
+  if (( ${#pending[@]} > 0 )); then
+    tmp_path="$(mktemp /tmp/optimize-spotlight.XXXXXX)"
+    write_unmark_script "${tmp_path}" "${pending[@]}"
+    echo "==> root 所有の ${#pending[@]} パスの解除に管理者認証が 1 回必要です"
+    run_as_admin "${tmp_path}" || true
+    rm -f "${tmp_path}"
+  fi
+
+  rm -f "${SCOPE_RECORD}"
+  log "アプリ限定スコープを解除しました"
+}
+
 write_privileged_script() {
   local tmp_path="$1"
   local volume
@@ -266,13 +429,12 @@ write_privileged_script() {
 run_as_admin() {
   local script_path="$1"
 
-  if sudo -n true 2>/dev/null; then
-    sudo /bin/bash "${script_path}"
-  elif [[ -t 0 ]]; then
-    sudo /bin/bash "${script_path}"
-  else
-    osascript -e "do shell script \"/bin/bash ${script_path}\" with administrator privileges"
+  # sudoers が個別コマンドだけを許可している場合があるため、-n は実際のコマンドで試す。
+  if sudo -n /bin/bash "${script_path}"; then
+    return 0
   fi
+  # tmux などの疑似端末では sudo のパスワード入力が届かないので、GUI の認証ダイアログを使う。
+  osascript -e "do shell script \"/bin/bash ${script_path}\" with administrator privileges"
 }
 
 run_privileged_fix() {
@@ -350,6 +512,10 @@ maybe_apply_exclusions() {
   QUIET=true
   apply_static_exclusions
   apply_scan_exclusions
+  if [[ -f "${SCOPE_RECORD}" ]]; then
+    APPS_PENDING=()
+    apply_apps_scope
+  fi
   date +%s > "${STATE_DIR}/last-apply"
 }
 
@@ -485,6 +651,12 @@ case "${1:-apply}" in
   apply)
     apply_exclusions
     ;;
+  apps)
+    apps_on
+    ;;
+  apps-off)
+    apps_off
+    ;;
   status)
     show_status
     ;;
@@ -502,11 +674,11 @@ case "${1:-apply}" in
     ;;
   restart|volumes-off|reset-index)
     echo "管理者パスワードを分割しないため、索引リセットは fix、常駐は install に統合しました。" >&2
-    echo "使い方: $0 {apply|status|install|watch|fix|uninstall}" >&2
+    echo "使い方: $0 {apply|apps|apps-off|status|install|watch|fix|uninstall}" >&2
     exit 2
     ;;
   *)
-    echo "使い方: $0 {apply|status|install|watch|fix|uninstall}" >&2
+    echo "使い方: $0 {apply|apps|apps-off|status|install|watch|fix|uninstall}" >&2
     exit 2
     ;;
 esac
