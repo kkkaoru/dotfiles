@@ -567,6 +567,29 @@
           }
         }
       ]
+    },
+    "amazon-bedrock": {
+      "name": "Amazon Bedrock (personal, Tokyo)",
+      "models": [
+        {
+          "id": "global.amazon.ergo-1.0",
+          "name": "Ergo 1.0 (Global)",
+          "api": "bedrock-converse-stream",
+          "baseUrl": "https://bedrock-runtime.ap-northeast-1.amazonaws.com",
+          "reasoning": true,
+          "input": [
+            "text"
+          ],
+          "contextWindow": 128000,
+          "maxTokens": 8192,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          }
+        }
+      ]
     }
   }
 }
