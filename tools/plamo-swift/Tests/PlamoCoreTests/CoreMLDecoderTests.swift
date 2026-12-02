@@ -81,4 +81,37 @@ struct CoreMLDecoderTests {
         #expect(text.contains("reshape"))
         #expect(text.contains("w_lm_head"))
     }
+
+    @Test("a norm weight is bound with the offset the checkpoint stores implicitly")
+    func normOffset() throws {
+        let (_, arrays) = try Self.tiny()
+        let hidden = try TinyModel.config().hiddenSize
+        // TinyModel writes every norm weight as 1, so the offset is the whole difference.
+        let plain = try CoreMLDecoder.tensor(
+            "model.norm.weight", shape: [hidden], arrays: arrays)
+        let shifted = try CoreMLDecoder.tensor(
+            "model.norm.weight", shape: [hidden], arrays: arrays, offset: 1)
+        #expect(plain.floats().allSatisfy { abs($0 - 1) < 0.001 })
+        #expect(shifted.floats().allSatisfy { abs($0 - 2) < 0.001 })
+    }
+
+    @Test("the Core ML decoder reproduces the MLX path's greedy tokens")
+    func matchesMLX() throws {
+        let (directory, _) = try Self.tiny()
+        let config = try TinyModel.config()
+        let model = try PlamoModel.load(directory: directory)
+        model.resetCache()
+
+        // Both paths see the same prompt, then feed each other's own choice back in.
+        var decoder = try CoreMLDecoder(directory: directory)
+        var ids = [Int32(config.bosTokenId)]
+        var mlxLogits = try model.logits(ids: ids)
+        for _ in 0..<3 {
+            let mlxNext = mlxLogits.argMax(axis: -1).asArray(Int32.self)[0]
+            let coreMLNext = try decoder.nextToken(after: Int(ids[ids.count - 1]))
+            #expect(Int32(coreMLNext) == mlxNext)
+            ids.append(mlxNext)
+            mlxLogits = try model.logits(token: MLXArray([mlxNext]))
+        }
+    }
 }

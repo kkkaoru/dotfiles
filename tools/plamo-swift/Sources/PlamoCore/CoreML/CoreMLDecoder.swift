@@ -72,7 +72,7 @@ public struct CoreMLDecoder {
             "model.embed_tokens.weight", shape: [config.vocabSize, config.hiddenSize],
             arrays: arrays)
         self.finalNorm = try Self.tensor(
-            "model.norm.weight", shape: [config.hiddenSize], arrays: arrays)
+            "model.norm.weight", shape: [config.hiddenSize], arrays: arrays, offset: 1)
         self.headWeight = try Self.tensor(
             "lm_head.weight", shape: [config.vocabSize, config.hiddenSize], arrays: arrays)
         self.rotary = try (0..<config.numHiddenLayers).map { index in
@@ -197,18 +197,19 @@ extension CoreMLDecoder {
             config: config, weights: .init(prefix: "model", layer: index), cacheLength: cacheLength)
         var bound: [String: MLMultiArray] = [:]
         for weight in graph.weightInputs {
-            bound[weight.input] = try tensor(weight.checkpoint, shape: weight.shape, arrays: arrays)
+            bound[weight.input] = try tensor(
+                weight.checkpoint, shape: weight.shape, arrays: arrays, offset: weight.offset)
         }
         return bound
     }
 
-    /// One checkpoint tensor as the graph declares it: dequantized and in fp16.
+    /// One checkpoint tensor as the graph declares it: dequantized, offset and in fp16.
     ///
     /// The weight keeps the checkpoint's own `[out, in]` order; the graph transposes it inside the
     /// matmul. Transposing here meant reading a `swappedAxes` view, which made MLX gather every
     /// element: 11.1 s per weight against 0.032 s for the same bytes untransposed.
     internal static func tensor(
-        _ checkpoint: String, shape: [Int], arrays: [String: MLXArray]
+        _ checkpoint: String, shape: [Int], arrays: [String: MLXArray], offset: Float = 0
     ) throws -> MLMultiArray {
         guard let packed = arrays[checkpoint] else {
             throw PlamoError.missingModelFile(checkpoint)
@@ -220,6 +221,8 @@ extension CoreMLDecoder {
         if let scales = arrays[base + ".scales"], let biases = arrays[base + ".biases"] {
             value = dequantized(packed, scales: scales, biases: biases, groupSize: 64, bits: 4)
         }
+        // A norm weight is stored as `actual - offset`; the graph needs the actual value.
+        if offset != 0 { value = value + offset }
         return try half(value, shape: shape)
     }
 

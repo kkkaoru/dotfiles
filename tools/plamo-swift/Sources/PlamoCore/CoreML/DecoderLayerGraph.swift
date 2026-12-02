@@ -9,6 +9,12 @@ public struct WeightInput {
     public let checkpoint: String
     /// The weight's shape, as the graph binds it.
     public let shape: [Int]
+    /// The offset the checkpoint stores implicitly, added back when the weight is bound.
+    ///
+    /// The checkpoint keeps each norm weight as `stored = actual - offset`, and the MLX path adds
+    /// it back in `PlamoModel.load`. Without the same offsets the Core ML path cannot produce the
+    /// same tokens, because every RMSNorm would scale by the wrong amount.
+    public var offset: Float = 0
 }
 
 /// The RoPE tables and the negation constant, as graph inputs rather than MIL immediates.
@@ -153,17 +159,20 @@ public struct DecoderLayerGraph {
                 shape: [hidden, config.intermediateSize]),
             WeightInput(
                 input: weights.input.preMixerNorm, checkpoint: weights.preMixerNorm,
-                shape: [hidden]),
+                shape: [hidden], offset: 1),
             WeightInput(
                 input: weights.input.postMixerNorm, checkpoint: weights.postMixerNorm,
-                shape: [hidden]),
+                shape: [hidden], offset: 1.0 / 5),
             WeightInput(
-                input: weights.input.preMLPNorm, checkpoint: weights.preMLPNorm, shape: [hidden]),
+                input: weights.input.preMLPNorm, checkpoint: weights.preMLPNorm, shape: [hidden],
+                offset: 1),
             WeightInput(
                 input: weights.input.postMLPNorm, checkpoint: weights.postMLPNorm,
-                shape: [hidden]),
-            WeightInput(input: weights.input.qNorm, checkpoint: weights.qNorm, shape: [headDim]),
-            WeightInput(input: weights.input.kNorm, checkpoint: weights.kNorm, shape: [headDim]),
+                shape: [hidden], offset: 1 / pow(Float(5), 1.5)),
+            WeightInput(
+                input: weights.input.qNorm, checkpoint: weights.qNorm, shape: [headDim], offset: 1),
+            WeightInput(
+                input: weights.input.kNorm, checkpoint: weights.kNorm, shape: [headDim], offset: 1),
         ]
     }
 
