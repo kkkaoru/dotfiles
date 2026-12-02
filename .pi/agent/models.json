@@ -577,6 +577,14 @@
           "api": "bedrock-converse-stream",
           "baseUrl": "https://bedrock-runtime.ap-northeast-1.amazonaws.com",
           "reasoning": true,
+          "thinkingLevelMap": {
+            "minimal": "low",
+            "low": "low",
+            "medium": "medium",
+            "high": "high",
+            "xhigh": "xhigh",
+            "max": "max"
+          },
           "input": [
             "text"
           ],
