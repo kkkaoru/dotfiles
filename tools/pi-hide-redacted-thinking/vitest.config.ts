@@ -6,7 +6,8 @@ export default defineConfig({
       exclude: ["**/*.test.ts", "vitest.config.ts"],
       include: ["index.ts", "src/**/*.ts"],
       provider: "v8",
-      reporter: ["text", "json-summary"],
+      // coverage-summary.json is generated output that oxfmt would then flag.
+      reporter: ["text"],
       thresholds: {
         perFile: true,
         branches: 95,
