@@ -7,6 +7,7 @@
       "description": "Executor Desktop shared integrations, local skills, ctx history, Cloudflare, MotherDuck, browser and Apple Pro apps. Discover schemas before calling tools; preserve browser approvals."
     },
     "codegraph": {
+      "enabled": false,
       "command": "codegraph",
       "args": [
         "serve",
