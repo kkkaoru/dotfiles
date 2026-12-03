@@ -33,10 +33,23 @@ import Testing
 @Test func parsesDefaults() throws {
     let invocation = try Invocation(arguments: ["load", "--model", "/m"])
     #expect(invocation.command == .load)
+    #expect(invocation.backend == .npu)
     #expect(invocation.port == Invocation.defaultPort)
     #expect(invocation.idleSeconds == Invocation.defaultIdleSeconds)
     #expect(invocation.maxTokens == Invocation.defaultMaxTokens)
     #expect(invocation.prompt.isEmpty)
+}
+
+@Test(arguments: ["npu", "gpu", "cpu", "GPU"])
+func parsesTheBackend(_ raw: String) throws {
+    let invocation = try Invocation(arguments: ["load", "--model", "/m", "--backend", raw])
+    #expect(invocation.backend.rawValue == raw.lowercased())
+}
+
+@Test func rejectsAnUnknownBackend() {
+    #expect(throws: PlamoError.invalidOption(name: "backend", value: "tpu")) {
+        try Invocation(arguments: ["load", "--model", "/m", "--backend", "tpu"])
+    }
 }
 
 @Test func acceptsTokenizerOverride() throws {

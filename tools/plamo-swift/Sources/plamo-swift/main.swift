@@ -9,12 +9,16 @@ internal func report(_ message: String) {
 
 internal func makeRuntime(_ invocation: Invocation) throws -> ModelRuntime {
     try ModelRuntime(
-        modelDirectory: invocation.modelDirectory, tokenizerBlob: invocation.tokenizerBlob)
+        modelDirectory: invocation.modelDirectory,
+        tokenizerBlob: invocation.tokenizerBlob,
+        backend: invocation.backend)
 }
 
-internal func loadReport(loaded: Double, warm: Double) -> String {
-    String(
+internal func loadReport(loaded: Double, warm: Double, backend: String? = nil) -> String {
+    let base = String(
         format: "load %.3f s (tokenizer+weights %.3f, warm-up %.3f)", loaded + warm, loaded, warm)
+    guard let backend else { return base }
+    return "\(base), backend \(backend)"
 }
 
 /// The `pack` command: the page-aligned cache the reload adopts from, written once per model.
@@ -32,6 +36,7 @@ internal func packReport(_ invocation: Invocation) throws -> String {
 /// The `debug` command: the same per-stage numbers the Python server prints for one prompt.
 internal func debugReport(_ runtime: ModelRuntime, prompt: String) async throws {
     let result = try await runtime.stages(prompt: prompt)
+    print("backend \(await runtime.backendDescription)")
     for (stage, values) in result.stages {
         let norm = sqrt(values.reduce(0) { $0 + $1 * $1 })
         let head = values.prefix(3).map { String(format: "%.4f", $0) }.joined(separator: " ")
@@ -50,6 +55,7 @@ internal func debugReport(_ runtime: ModelRuntime, prompt: String) async throws 
 internal func benchmark(_ runtime: ModelRuntime, prompt: String) async throws {
     let ids = await runtime.encode(prompt)
     guard !ids.isEmpty else { throw PlamoError.invalidRequest(reason: "empty prompt") }
+    print("backend \(await runtime.backendDescription)")
     let long = Array(Array(repeating: ids, count: 500 / ids.count + 1).joined().prefix(500))
     for padded in [ids, long] {
         // One forward pass now builds at most two tables (full and sliding), not one per layer.
@@ -86,7 +92,7 @@ internal func run(_ invocation: Invocation) async throws {
         let runtime = try makeRuntime(invocation)
         let loaded = Date().timeIntervalSince(started)
         let warm = try await runtime.warmUp()
-        print(loadReport(loaded: loaded, warm: warm))
+        print(loadReport(loaded: loaded, warm: warm, backend: await runtime.backendDescription))
 
     case .pack:
         print(try packReport(invocation))
@@ -107,8 +113,8 @@ internal func run(_ invocation: Invocation) async throws {
         print("ids \(await runtime.encode(invocation.prompt))")
         print(
             String(
-                format: "load %.3f s, %d tokens in %.3f s", loaded, completion.tokens,
-                completion.seconds))
+                format: "load %.3f s, %d tokens in %.3f s, backend %@", loaded, completion.tokens,
+                completion.seconds, await runtime.backendDescription))
         print(completion.text)
 
     case .bench:
@@ -116,7 +122,7 @@ internal func run(_ invocation: Invocation) async throws {
         let runtime = try makeRuntime(invocation)
         let loaded = Date().timeIntervalSince(started)
         let warm = try await runtime.warmUp()
-        print(loadReport(loaded: loaded, warm: warm))
+        print(loadReport(loaded: loaded, warm: warm, backend: await runtime.backendDescription))
         try await benchmark(runtime, prompt: invocation.prompt)
 
     case .serve:
@@ -142,7 +148,7 @@ internal func run(_ invocation: Invocation) async throws {
         print("ready on \(endpoints)")
         let warm = try await runtime.warmUp()
         Timing.mark("warm-up")
-        print(loadReport(loaded: loaded, warm: warm))
+        print(loadReport(loaded: loaded, warm: warm, backend: await runtime.backendDescription))
         // The listeners own their queues; this suspends until the idle timer stops the server. A
         // bare withCheckedContinuation here was never resumed, so the process outlived its idle
         // timeout and kept 560 MB resident. (dispatchMain() would trap: async main is on the main
