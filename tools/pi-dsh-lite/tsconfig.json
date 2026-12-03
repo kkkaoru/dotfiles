@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "incremental": true,
+    "tsBuildInfoFile": "node_modules/.cache/pi-dsh-lite.tsbuildinfo",
+    "types": ["bun"],
+    "lib": ["ES2023"],
+    "allowImportingTsExtensions": true
+  },
+  "include": ["index.ts", "src", "tests", "eval"],
+  "exclude": ["**/node_modules", "**/.*", "coverage"]
+}
