@@ -10,6 +10,9 @@ const POLL_MS = 5 * 60 * 1000;
 // pi's footer asks the gateway for its last-24-hours dollars every minute, so the same screen
 // would otherwise show two prices for one gateway; this row keeps up with it.
 const GATEWAY_POLL_MS = 60 * 1000;
+// Cost Explorer bills each request and daily costs settle after the UTC day ends, so the personal
+// AWS row asks only once an hour instead of joining either of the faster polls above.
+const AWS_POLL_MS = 60 * 60 * 1000;
 const WARN_PERCENT = 80;
 const FULL_PERCENT = 100;
 const RESET_PERCENT = 95;
@@ -46,6 +49,8 @@ const COLAB_USAGE = '"${COLAB_CLI:-$HOME/.local/bin/colab}" --auth=adc usage';
 // The AI Gateway's own cost for today: the script keeps the account id encrypted and renews
 // wrangler's hourly token, so this is the number the dashboard and pi's footer show.
 const GATEWAY_COST = '"$HOME/ghq/github.com/kkkaoru/dotfiles/scripts/gateway-cost.sh" 2>/dev/null';
+// Personal AWS, from Cost Explorer's estimated daily total for the latest complete UTC day.
+const AWS_COST = '"$HOME/ghq/github.com/kkkaoru/dotfiles/scripts/aws-cost.sh" 2>/dev/null';
 
 /** "5h", "7d", or null for 30d/missing length (Grok's CLI proxy). */
 const DAYS_PER_MONTH = 30;
@@ -190,7 +195,14 @@ export function parseGatewayCost(stdout) {
   return Number.isFinite(cost) ? [{ text: `$${cost.toFixed(1)}/24h` }] : null;
 }
 
-// [Herdr's agent icon or a literal tag, tinted (one-color glyph) or drawn as is, key,
+/** `scripts/aws-cost.sh` -> the personal account's latest complete UTC day in USD, or null when
+ *  the script printed no number (no credentials, no Cost Explorer access, no answer). */
+export function parseAwsCost(stdout) {
+  const cost = Number.parseFloat(stdout);
+  return Number.isFinite(cost) ? [{ text: `$${cost.toFixed(1)}/day` }] : null;
+}
+
+// [Herdr's or this mod's SVG icon, tinted (one-color glyph) or drawn as is, key,
 //  [command, args], parser].
 // CodexBar rejects the balance Ollama's API answers today and its web path is redirected to sign
 // in, so Ollama is asked directly; OpenCode Go's usage API needs its key exported, which Auto
@@ -203,24 +215,35 @@ const PROVIDERS = [
   ["icons/opencode.svg", true, "opencodego", ["sh", ["-c", OPENCODE_GO_USAGE]], parseLimits],
   ["icons/grok.svg", true, "grok", codexbar("grok", "auto"), parseLimits],
   ["icons/antigravity.svg", true, "antigravity", codexbar("antigravity", "auto"), parseAntigravity],
-  ["📓", true, "colab", ["sh", ["-c", COLAB_USAGE]], parseColabUsage],
-  ["☁️", true, "gateway", ["sh", ["-c", GATEWAY_COST]], parseGatewayCost],
+  ["mods/agent-limits/colab.svg", true, "colab", ["sh", ["-c", COLAB_USAGE]], parseColabUsage],
+  [
+    "mods/agent-limits/cloudflare.svg",
+    true,
+    "gateway",
+    ["sh", ["-c", GATEWAY_COST]],
+    parseGatewayCost,
+  ],
+  ["mods/agent-limits/aws.svg", true, "aws", ["sh", ["-c", AWS_COST]], parseAwsCost],
 ];
 
 export default class AgentLimits extends View {
   init(_props, cx) {
     // Provider -> its windows, null after an error, absent before the first answer.
     this.limits = new Map();
-    this.refresh(cx);
-    cx.timer.every(POLL_MS, (cx) => this.refresh(cx));
+    this.refresh(cx, "standard");
+    cx.timer.every(POLL_MS, (cx) => this.refresh(cx, "standard"));
+    this.refresh(cx, "gateway");
     cx.timer.every(GATEWAY_POLL_MS, (cx) => this.refresh(cx, "gateway"));
+    this.refresh(cx, "aws");
+    cx.timer.every(AWS_POLL_MS, (cx) => this.refresh(cx, "aws"));
   }
 
-  // Each provider on its own: one that fails or hangs leaves the others' readings. `only` narrows
-  // a pass to one provider, which is how the gateway row is polled more often than the rest.
+  // Each provider on its own: one that fails or hangs leaves the others' readings. `only` names
+  // one provider, or "standard" for every provider without a separate timer.
   refresh(cx, only) {
     for (const [, , provider, [command, args], parse] of PROVIDERS) {
-      if (only !== undefined && provider !== only) {
+      const standard = only === "standard" && provider !== "gateway" && provider !== "aws";
+      if (provider !== only && !standard) {
         continue;
       }
       cx.spawn(async (cx) => {
@@ -246,14 +269,10 @@ export default class AgentLimits extends View {
         .child(prefix ? `${prefix}${value}` : value);
     };
     // As agents-emoji draws an agent's icon from Herdr's program table.
-    const icon = (path, tint) => {
-      if (!path.endsWith(".svg")) {
-        return div().text_color(t.dim).child(path);
-      }
-      return tint
+    const icon = (path, tint) =>
+      tint
         ? svg(path).size(ICON_SIZE).flex_none().text_color(t.foreground)
         : image(path).w(ICON_SIZE).h(ICON_SIZE).flex_none();
-    };
     const provider = ([path, tint, name]) => {
       const windows = this.limits.get(name);
       return h_flex()

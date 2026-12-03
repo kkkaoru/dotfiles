@@ -4,6 +4,7 @@ import { host, reset } from "./mocks/herdr.js";
 import AgentLimits, {
   formatResetRemaining,
   parseAntigravity,
+  parseAwsCost,
   parseColabUsage,
   parseGatewayCost,
   parseLimits,
@@ -90,6 +91,8 @@ const COLAB = "Current balance: 194.09 compute units\nUsage rate: 5.38/hr";
 
 // `scripts/gateway-cost.sh` prints the gateway's own dollars for today.
 const GATEWAY = "18.225484842588916\n";
+// `scripts/aws-cost.sh` prints the personal AWS account's dollars for the last complete UTC day.
+const AWS = "0.564899497\n";
 
 const ANSWERS = {
   claude: CLAUDE,
@@ -100,6 +103,7 @@ const ANSWERS = {
   antigravity: ANTIGRAVITY,
   colab: COLAB,
   gateway: GATEWAY,
+  aws: AWS,
 };
 
 // Answers exec by the provider asked for; a cx whose spawned tasks and timer a test runs by hand.
@@ -109,7 +113,7 @@ function newLimits(answers) {
       return { code: 0, stdout: answers[args[2]], stderr: "" };
     }
     const scripted =
-      ["opencodego", "colab", "gateway"].find((name) => args[1].includes(name)) ?? "ollama";
+      ["opencodego", "colab", "gateway", "aws"].find((name) => args[1].includes(name)) ?? "ollama";
     return { code: 0, stdout: answers[scripted], stderr: "" };
   };
   host.theme = { dim: "#d", foreground: "#f", blocked: "#r", chrome: "#c", border: "#b" };
@@ -227,9 +231,14 @@ test("init asks each provider once, Ollama from its balance API and OpenCode Go 
       "sh",
       ["-c", '"$HOME/ghq/github.com/kkkaoru/dotfiles/scripts/gateway-cost.sh" 2>/dev/null'],
     ],
+    [
+      "exec",
+      "sh",
+      ["-c", '"$HOME/ghq/github.com/kkkaoru/dotfiles/scripts/aws-cost.sh" 2>/dev/null'],
+    ],
   ]);
-  expect(cx.notify).toHaveBeenCalledTimes(8);
-  expect(timers.map(([ms]) => ms)).toStrictEqual([300000, 60000]);
+  expect(cx.notify).toHaveBeenCalledTimes(9);
+  expect(timers.map(([ms]) => ms)).toStrictEqual([300000, 60000, 3600000]);
   timers[0][1](cx);
   await Promise.all(tasks);
   expect(host.calls.length).toBe(16);
@@ -250,6 +259,21 @@ test("the gateway row keeps up with pi's footer, asking only itself every minute
   ]);
 });
 
+test("the personal AWS row asks only itself every hour", async () => {
+  const { cx, tasks, timers } = newLimits(ANSWERS);
+  await Promise.all(tasks);
+  const before = host.calls.length;
+  timers[2][1](cx);
+  await Promise.all(tasks);
+  expect(host.calls.slice(before)).toStrictEqual([
+    [
+      "exec",
+      "sh",
+      ["-c", '"$HOME/ghq/github.com/kkkaoru/dotfiles/scripts/aws-cost.sh" 2>/dev/null'],
+    ],
+  ]);
+});
+
 test("render shows each provider's windows, a dash for one that failed or has not answered", async () => {
   const { view, tasks } = newLimits(ANSWERS);
   expect(drawn(view)).toStrictEqual([
@@ -259,8 +283,9 @@ test("render shows each provider's windows, a dash for one that failed or has no
     ["icons/opencode.svg", "—"],
     ["icons/grok.svg", "—"],
     ["icons/antigravity.svg", "—"],
-    [undefined, "—"],
-    [undefined, "—"],
+    ["mods/agent-limits/colab.svg", "—"],
+    ["mods/agent-limits/cloudflare.svg", "—"],
+    ["mods/agent-limits/aws.svg", "—"],
   ]);
   await Promise.all(tasks);
   expect(drawn(view)).toStrictEqual([
@@ -270,8 +295,9 @@ test("render shows each provider's windows, a dash for one that failed or has no
     ["icons/opencode.svg", "—"],
     ["icons/grok.svg", "7d0%"],
     ["icons/antigravity.svg", "💧7d88%", "🤖7d40%", "🅰️7d60%"],
-    [undefined, "194CU"],
-    [undefined, "$18.2/24h"],
+    ["mods/agent-limits/colab.svg", "194CU"],
+    ["mods/agent-limits/cloudflare.svg", "$18.2/24h"],
+    ["mods/agent-limits/aws.svg", "$0.6/day"],
   ]);
 });
 
@@ -339,19 +365,32 @@ test("parseColabUsage reads the compute-unit balance, or is null when it could n
   expect(parseColabUsage("[colab] Warning: failed to fetch compute-unit info")).toBe(null);
 });
 
-test("the two cloud rows carry their own tag", () => {
+test("the three cloud rows use their own brand icon", () => {
   const { view } = newLimits(ANSWERS);
-  const tags = view
+  const icons = view
     .render({})
-    .kids.slice(-2)
-    .map((group) => group.kids[0].kids);
-  expect(tags).toStrictEqual([["📓"], ["☁️"]]);
+    .kids.slice(-3)
+    .map((group) => {
+      const { kind, path } = group.kids[0];
+      return [kind, path];
+    });
+  expect(icons).toStrictEqual([
+    ["svg", "mods/agent-limits/colab.svg"],
+    ["svg", "mods/agent-limits/cloudflare.svg"],
+    ["svg", "mods/agent-limits/aws.svg"],
+  ]);
 });
 
 test("parseGatewayCost reads the day's dollars, or is null when the script printed none", () => {
   expect(parseGatewayCost(GATEWAY)).toStrictEqual([{ text: "$18.2/24h" }]);
   expect(parseGatewayCost("0\n")).toStrictEqual([{ text: "$0.0/24h" }]);
   expect(parseGatewayCost("")).toBe(null);
+});
+
+test("parseAwsCost reads the personal account's daily dollars, or is null when the script printed none", () => {
+  expect(parseAwsCost(AWS)).toStrictEqual([{ text: "$0.6/day" }]);
+  expect(parseAwsCost("0\n")).toStrictEqual([{ text: "$0.0/day" }]);
+  expect(parseAwsCost("")).toBe(null);
 });
 
 test("the monthly window omits its 30d label", () => {

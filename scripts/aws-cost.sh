@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Print the personal AWS account's estimated cost for the latest complete UTC day, in USD.
+#
+# Cost Explorer charges for every request and its daily totals arrive with a delay, so the
+# Herdr.app row that calls this uses its own hourly timer, not the gateway's one-minute timer.
+set -euo pipefail
+# Herdr.app and other Dock-launched callers get no shell PATH; aws and its credential helper are
+# in Homebrew on this Mac.
+PATH="/opt/homebrew/bin:/usr/local/bin:${PATH}"
+
+profile="${AWS_COST_PROFILE:-personal}"
+start=$(date -u -v-1d +%Y-%m-%d)
+end=$(date -u +%Y-%m-%d)
+
+aws ce get-cost-and-usage \
+  --profile "$profile" \
+  --time-period "Start=$start,End=$end" \
+  --granularity DAILY \
+  --metrics UnblendedCost \
+  --query 'ResultsByTime[0].Total.UnblendedCost.Amount' \
+  --output text
