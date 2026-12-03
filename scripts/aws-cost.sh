@@ -5,8 +5,8 @@
 # Herdr.app row that calls this uses its own hourly timer, not the gateway's one-minute timer.
 set -euo pipefail
 # Herdr.app and other Dock-launched callers get no shell PATH; aws and its credential helper are
-# in Homebrew on this Mac.
-PATH="/opt/homebrew/bin:/usr/local/bin:${PATH}"
+# in Homebrew on this Mac, while date lives in /bin.
+PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:${PATH:-}"
 
 profile="${AWS_COST_PROFILE:-personal}"
 start=$(date -u -v-1d +%Y-%m-%d)
