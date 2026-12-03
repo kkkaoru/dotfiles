@@ -1,0 +1,22 @@
+{
+  "name": "@kkkaoru/slack-kitesurf",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Slack through a kitesurf browser, with credentials persisted per (url, workspace, email)",
+  "bin": {
+    "slack-kitesurf": "./index.ts"
+  },
+  "scripts": {
+    "start": "bun index.ts",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "@vitest/coverage-v8": "4.1.11",
+    "typescript": "5.9.3",
+    "vitest": "4.1.11"
+  }
+}
