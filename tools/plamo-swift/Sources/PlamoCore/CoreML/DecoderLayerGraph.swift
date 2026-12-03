@@ -143,6 +143,11 @@ public struct DecoderLayerGraph {
     /// The graph: `x` in, `y` out, with the caches and every weight as inputs.
     public func render() -> String { buildProgram().render() }
 
+    /// The graph with weights as compile-time constants in `weight.bin`.
+    internal func renderResident(weightOffsets: [String: UInt64]) -> String {
+        buildProgram(weightOffsets: weightOffsets).render()
+    }
+
     /// The graph's weight inputs, in the order the checkpoint names them.
     internal var weightInputs: [WeightInput] {
         [
@@ -177,7 +182,13 @@ public struct DecoderLayerGraph {
     }
 
     /// The same graph, optionally cut short so a failing operation can be found by bisection.
-    internal func buildProgram(truncateTo ops: Int? = nil) -> MILText {
+    ///
+    /// When `weightOffsets` is present, every weight is emitted as a `const` backed by the model's
+    /// `weights/weight.bin` instead of a prediction input. The offsets are keyed by graph input
+    /// name and come from `MILBlob.offsets` in `weightInputs` order.
+    internal func buildProgram(
+        truncateTo ops: Int? = nil, weightOffsets: [String: UInt64]? = nil
+    ) -> MILText {
         var program = MILText()
         let x = MILText.Tensor("x", [1, 1, hidden])
         let rope = RoPETables(cos: "cos", sin: "sin", negOne: "neg_one")
@@ -186,7 +197,12 @@ public struct DecoderLayerGraph {
         let scalars = AttentionInputs(scale: scale, mask: mask)
         let cache = LayerCache(keys: "k_cache", values: "v_cache")
         for weight in weightInputs {
-            program.addInput(MILText.Tensor(weight.input, weight.shape))
+            let tensor = MILText.Tensor(weight.input, weight.shape)
+            if let offset = weightOffsets?[weight.input] {
+                program.constant(tensor, fileName: "@model_path/weights/weight.bin", offset: offset)
+            } else {
+                program.addInput(tensor)
+            }
             program.annotate("\(weight.input) = \(weight.checkpoint)")
         }
         for tensor in [
@@ -210,14 +226,15 @@ public struct DecoderLayerGraph {
             into: MILText.Tensor("pre_mixer_out", [1, hidden]))
         let attended = attention(
             program: &program, x: pre, rope: rope, scalars: scalars, cache: cache)
-
-        let residual = MILText.Tensor("residual", [1, hidden])
-        program.add(x2.name, attended.mixed.name, into: residual)
+        // PLaMo applies the post-mixer norm to the attention output, then adds the residual.
+        // Normalizing `x + attention` (the usual pre-norm transformer shape) produces different
+        // logits, so this order is part of the model, not a simplification.
         let postMixer = normalized(
-            program: &program, name: "post_mixer", x: residual, weight: weights.input.postMixerNorm,
+            program: &program, name: "post_mixer", x: attended.mixed,
+            weight: weights.input.postMixerNorm,
             into: MILText.Tensor("post_mixer_out", [1, hidden]))
         let hiddenAfterMixer = MILText.Tensor("hidden_after_mixer", [1, hidden])
-        program.add(residual.name, postMixer.name, into: hiddenAfterMixer)
+        program.add(x2.name, postMixer.name, into: hiddenAfterMixer)
 
         let preMLP = normalized(
             program: &program, name: "pre_mlp", x: hiddenAfterMixer,

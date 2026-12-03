@@ -34,6 +34,9 @@ public struct PlamoConfig: Decodable, Sendable {
     public let ropeParameters: [String: PlamoRopeParameters]
     public let eosTokenId: [Int32]
     public let bosTokenId: Int32
+    /// The context the checkpoint declares before YaRN extension. Core ML needs a fixed cache
+    /// shape, so the decoder uses this as the capacity of its full-attention layers.
+    public let initialContextLength: Int?
 
     private enum CodingKeys: String, CodingKey {
         case hiddenSize = "hidden_size"
@@ -49,6 +52,7 @@ public struct PlamoConfig: Decodable, Sendable {
         case ropeParameters = "rope_parameters"
         case eosTokenId = "eos_token_id"
         case bosTokenId = "bos_token_id"
+        case initialContextLength = "initial_context_length"
     }
 
     /// The layout the attention and MLP code assumes. Checked once at load: a mismatch here is a
@@ -74,6 +78,9 @@ public struct PlamoConfig: Decodable, Sendable {
         guard windowSize > 0 else { throw PlamoError.invalidConfig(field: "window_size") }
         guard slidingWindowPattern > 0 else {
             throw PlamoError.invalidConfig(field: "sliding_window_pattern")
+        }
+        if let initialContextLength, initialContextLength <= 0 {
+            throw PlamoError.invalidConfig(field: "initial_context_length")
         }
         guard ropeParameters["full_attention"] != nil else {
             throw PlamoError.invalidConfig(field: "rope_parameters.full_attention")

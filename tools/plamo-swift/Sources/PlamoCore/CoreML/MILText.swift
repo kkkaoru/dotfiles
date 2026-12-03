@@ -67,6 +67,46 @@ public struct MILText {
         outputs = [opOutputs[count - 1]]
     }
 
+    /// Adds a compile-time tensor constant backed by `fileName` at the blob metadata `offset`.
+    ///
+    /// The blob lives inside the compiled model, so the value is not a prediction input. This is
+    /// how the decoder keeps its weights resident instead of rebinding them on every token.
+    public mutating func constant(_ tensor: Tensor, fileName: String, offset: UInt64) {
+        opOutputs.append(tensor)
+        operations.append(constantOperation(tensor, fileName: fileName, offset: offset))
+    }
+
+}
+
+private func constantOperation(
+    _ tensor: MILText.Tensor, fileName: String, offset: UInt64
+) -> String {
+    """
+                operations {
+                  type: "const"
+                  attributes {
+                    key: "name"
+                    value {
+                      type { tensorType { dataType: STRING rank: 0 } }
+                      immediateValue { tensor { strings { values: "\(tensor.name)" } } }
+                    }
+                  }
+                  attributes {
+                    key: "val"
+                    value {
+                      type { \(tensor.typeText) }
+                      blobFileValue { fileName: "\(fileName)" offset: \(offset) }
+                    }
+                  }
+                  outputs {
+                    name: "\(tensor.name)"
+                    type { \(tensor.typeText) }
+                  }
+                }
+    """
+}
+
+extension MILText {
     /// `y = x @ w`, with both transposes spelled out as the validator requires.
     ///
     /// `transposeY` is how a checkpoint's `[out, in]` weight is multiplied as `x @ w`: transposing

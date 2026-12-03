@@ -33,8 +33,16 @@ public struct ProgramCompiler: Sendable {
     }
 
     /// Compiles `text` and returns the `.mlmodelc`, reusing an earlier build of the same text.
-    public func compile(_ text: String, name: String) throws -> URL {
-        let digest = SHA256.hash(data: Data(text.utf8))
+    public func compile(_ text: String, name: String, weightBlob: Data? = nil) throws -> URL {
+        var hasher = SHA256()
+        hasher.update(data: Data(text.utf8))
+        if let weightBlob {
+            hasher.update(data: Data([1]))
+            hasher.update(data: weightBlob)
+        } else {
+            hasher.update(data: Data([0]))
+        }
+        let digest = hasher.finalize()
             .map { String(format: "%02x", $0) }
             .joined()
             .prefix(16)
@@ -63,6 +71,11 @@ public struct ProgramCompiler: Sendable {
         try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
         try FileManager.default.moveItem(
             at: mlmodel, to: data.appendingPathComponent("model.mlmodel"))
+        if let weightBlob {
+            let weights = data.appendingPathComponent("weights")
+            try FileManager.default.createDirectory(at: weights, withIntermediateDirectories: true)
+            try weightBlob.write(to: weights.appendingPathComponent("weight.bin"))
+        }
         try Data(Self.manifest.utf8).write(
             to: work.appendingPathComponent("model.mlpackage/Manifest.json"))
 
@@ -92,6 +105,9 @@ public struct ProgramCompiler: Sendable {
         if let output {
             FileManager.default.createFile(atPath: output.path, contents: nil)
             process.standardOutput = try FileHandle(forWritingTo: output)
+        } else {
+            // coremlc prints the compiled path; keep it out of the CLI's machine-readable stdout.
+            process.standardOutput = FileHandle.nullDevice
         }
         let errors = Pipe()
         process.standardError = errors

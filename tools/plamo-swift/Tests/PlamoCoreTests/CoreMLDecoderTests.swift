@@ -1,3 +1,4 @@
+import CoreML
 import Foundation
 import MLX
 import Testing
@@ -26,6 +27,18 @@ struct CoreMLDecoderTests {
         #expect(first >= 0 && first < config.vocabSize)
     }
 
+    @Test("the retained weight-input mode still decodes")
+    func inputWeightModeStillDecodes() throws {
+        let (directory, _) = try Self.tiny()
+        let config = try TinyModel.config()
+        var decoder = try CoreMLDecoder(
+            directory: directory, contextLength: 8, weightStorage: .inputs)
+        let logits = try decoder.logits(forToken: Int(config.bosTokenId))
+        #expect(logits.count == config.vocabSize)
+        let next = try decoder.nextToken(after: Int(config.bosTokenId))
+        #expect(next >= 0 && next < config.vocabSize)
+    }
+
     @Test("reset drops the cache so the next token starts a new sequence")
     func resetStartsOver() throws {
         let (directory, _) = try Self.tiny()
@@ -45,6 +58,70 @@ struct CoreMLDecoderTests {
         var decoder = try CoreMLDecoder(directory: directory)
         #expect(throws: PlamoError.self) {
             _ = try decoder.logits(forToken: config.vocabSize + 1)
+        }
+    }
+
+    @Test("a resident-constant layer matches the same layer with weight inputs")
+    func residentLayerMatchesInputLayer() throws {
+        let (directory, arrays) = try Self.tiny()
+        let config = try PlamoConfig.load(directory: directory)
+        let graph = DecoderLayerGraph(
+            config: config, weights: .init(prefix: "model", layer: 0), cacheLength: 3)
+        var blob = MILBlob(entries: [])
+        var offsets: [String: UInt64] = [:]
+        var entries: [MILBlob.Entry] = []
+        for weight in graph.weightInputs {
+            let data = try CoreMLDecoder.tensorData(
+                weight.checkpoint, shape: weight.shape, arrays: arrays, offset: weight.offset)
+            entries.append(MILBlob.Entry(dataType: 1, data: data))
+        }
+        blob = MILBlob(entries: entries)
+        for (weight, offset) in zip(graph.weightInputs, blob.offsets) {
+            offsets[weight.input] = offset
+        }
+
+        let cache = try Fixtures.temporaryDirectory("resident-layer")
+        let compiler = ProgramCompiler(cache: cache)
+        let residentURL = try compiler.compile(
+            graph.renderResident(weightOffsets: offsets), name: "resident-layer",
+            weightBlob: blob.data)
+        let inputURL = try compiler.compile(graph.render(), name: "input-layer")
+        let resident = try ProgramRuntime(url: residentURL, computeUnits: .cpuOnly)
+        let input = try ProgramRuntime(url: inputURL, computeUnits: .cpuOnly)
+
+        var inputs = try CoreMLDecoder.bindLayer(
+            config: config, index: 0, cacheLength: 3, arrays: arrays)
+        let hidden = config.hiddenSize
+        let heads = config.numKeyValueHeads
+        let dim = config.headDim
+        inputs["x"] = try MLMultiArray.fp16(
+            (0..<hidden).map { Float($0 % 7) / 10 }, shape: [1, 1, hidden])
+        inputs["cos"] = try MLMultiArray.fp16(
+            [Float](repeating: 1, count: dim), shape: [1, 1, 1, dim])
+        inputs["sin"] = try MLMultiArray.fp16(
+            [Float](repeating: 0, count: dim), shape: [1, 1, 1, dim])
+        inputs["neg_one"] = try MLMultiArray.fp16([-1], shape: [1])
+        inputs["attn_scale"] = try MLMultiArray.fp16(
+            [1 / Float(dim).squareRoot()], shape: [1])
+        inputs["mask"] = try MLMultiArray.fp16(
+            [Float](repeating: 0, count: 3), shape: [1, 1, 3])
+        inputs["k_cache"] = try MLMultiArray.fp16(
+            (0..<(heads * 3 * dim)).map { Float($0 % 11) / 20 },
+            shape: [1, heads, 3, dim])
+        inputs["v_cache"] = try MLMultiArray.fp16(
+            (0..<(heads * 3 * dim)).map { Float($0 % 13) / 20 },
+            shape: [1, heads, 3, dim])
+
+        let expected = try input.predict(inputs)
+        let residentInputs = inputs.filter { offsets[$0.key] == nil }
+        let actual = try resident.predict(residentInputs)
+        for name in ["y", "keys_trimmed", "values_trimmed"] {
+            let expectedValues = try #require(expected[name]).floats()
+            let actualValues = try #require(actual[name]).floats()
+            #expect(actualValues.count == expectedValues.count)
+            for (lhs, rhs) in zip(actualValues, expectedValues) {
+                #expect(abs(lhs - rhs) < 0.01)
+            }
         }
     }
 
@@ -113,5 +190,36 @@ struct CoreMLDecoderTests {
             ids.append(mlxNext)
             mlxLogits = try model.logits(token: MLXArray([mlxNext]))
         }
+    }
+
+    @Test("full-attention layers get the declared context while sliding layers keep the window")
+    func cacheLengthsFollowTheAttentionKind() throws {
+        let directory = try Fixtures.temporaryDirectory("coreml-cache-lengths")
+        try TinyModel.write(to: directory)
+        let url = directory.appendingPathComponent("config.json")
+        var object = try #require(
+            JSONSerialization.jsonObject(with: Data(TinyModel.configJSON.utf8)) as? [String: Any])
+        object["initial_context_length"] = 8
+        try JSONSerialization.data(withJSONObject: object).write(to: url)
+        let decoder = try CoreMLDecoder(directory: directory)
+        #expect(decoder.cacheLengths == [3, 8])
+    }
+
+    @Test("a prompt longer than the sliding window still matches MLX")
+    func longPromptMatchesMLX() throws {
+        let directory = try Fixtures.temporaryDirectory("coreml-long-prompt")
+        try TinyModel.write(to: directory)
+        let url = directory.appendingPathComponent("config.json")
+        var object = try #require(
+            JSONSerialization.jsonObject(with: Data(TinyModel.configJSON.utf8)) as? [String: Any])
+        object["initial_context_length"] = 8
+        try JSONSerialization.data(withJSONObject: object).write(to: url)
+        let config = try TinyModel.config()
+        let prompt: [Int32] = [config.bosTokenId, 4, 5, 6, 7, 8]
+        let model = try PlamoModel.load(directory: directory)
+        let expected = try model.generate(prompt: prompt, maxTokens: 4, stopIDs: [])
+        var decoder = try CoreMLDecoder(directory: directory)
+        let actual = try decoder.generate(prompt: prompt, maxTokens: 4, stopIDs: [])
+        #expect(actual == expected)
     }
 }

@@ -28,6 +28,12 @@ func validateRejectsANonPositiveField(_ field: String) throws {
     #expect(throws: PlamoError.self) { try decode(object).validate() }
 }
 
+@Test func validateRejectsANonPositiveInitialContextLength() throws {
+    var object = try mutableConfig()
+    object["initial_context_length"] = 0
+    #expect(throws: PlamoError.self) { try decode(object).validate() }
+}
+
 @Test func validateRejectsAHeadsMismatch() throws {
     var object = try mutableConfig()
     object["num_key_value_heads"] = 3

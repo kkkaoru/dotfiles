@@ -10,6 +10,14 @@ import MLX
 /// still executing every operation of the decoder inside Core ML — the two ends included, since the
 /// embedding is a row copy and the final norm plus lm_head is a second small model.
 public struct CoreMLDecoder {
+    /// Which representation the decoder compiles. Resident weights are the default; input weights
+    /// remain available for A/B checks and for a future fallback if a Core ML toolchain rejects
+    /// blob-backed constants.
+    internal enum WeightStorage {
+        case resident
+        case inputs
+    }
+
     /// The constants every block binds: a single `-1`, the query scale, and the mask's dead value.
     private enum Constant {
         static let negOne = "neg_one"
@@ -20,14 +28,20 @@ public struct CoreMLDecoder {
     }
 
     private let config: PlamoConfig
-    private let layer: ProgramRuntime
+    /// One runtime per layer. Weight-input mode shares two compiled graphs; resident mode gives
+    /// each layer its own compiled graph because its weights are baked into that graph.
+    private let layers: [ProgramRuntime]
     private let head: ProgramRuntime
+    /// Weight-input mode binds one dictionary per layer. Resident mode leaves these empty.
     private let layerWeights: [[String: MLMultiArray]]
+    /// Weight-input mode binds the final norm and lm_head. Resident mode leaves this empty.
+    private let headWeights: [String: MLMultiArray]
     private let embedding: MLMultiArray
-    private let finalNorm: MLMultiArray
-    private let headWeight: MLMultiArray
     private let rotary: [Rotary]
-    private let cacheLength: Int
+    /// Cache capacity per layer: the sliding window on sliding layers, the context on full ones.
+    public let cacheLengths: [Int]
+    private let emptyKeys: [MLMultiArray]
+    private let emptyValues: [MLMultiArray]
     private let negOne: MLMultiArray
     private let scale: MLMultiArray
     private var keys: [MLMultiArray]
@@ -35,103 +49,188 @@ public struct CoreMLDecoder {
     /// How many tokens this decoder has consumed, which is what the mask is derived from.
     private var seen = 0
 
-    /// The shape of one cache: `[1, kvHeads, cacheLength, headDim]`.
-    private var cacheShape: [Int] {
-        [1, config.numKeyValueHeads, cacheLength, config.headDim]
+    /// Loads the checkpoint and compiles the models. `cache` holds the compiled artifacts.
+    ///
+    /// Sliding layers keep `windowSize` keys. Full-attention layers keep `initialContextLength`
+    /// (4096 for the shipped checkpoint), so they do not lose the beginning of a prompt that the
+    /// sliding layers have already forgotten. `contextLength` overrides that capacity for tests.
+    public init(
+        directory: URL,
+        computeUnits: MLComputeUnits = .all,
+        cache: URL? = nil,
+        contextLength: Int? = nil
+    ) throws {
+        try self.init(
+            directory: directory, computeUnits: computeUnits, cache: cache,
+            contextLength: contextLength, weightStorage: .resident)
     }
 
-    /// Loads the checkpoint and compiles the two models. `cache` holds the compiled artifacts.
-    ///
-    /// The cache is sized to the sliding window, which is what a sliding layer trims at; a full
-    /// layer keeps the same length, so a prompt longer than the window is not served exactly.
-    public init(
-        directory: URL, computeUnits: MLComputeUnits = .cpuAndNeuralEngine, cache: URL? = nil
+    /// The designated initializer, with the weight representation selectable for benchmarks.
+    internal init(
+        directory: URL,
+        computeUnits: MLComputeUnits = .all,
+        cache: URL? = nil,
+        contextLength: Int? = nil,
+        weightStorage: WeightStorage
     ) throws {
         let config = try PlamoConfig.load(directory: directory)
         let checkpoint = directory.appendingPathComponent("model.safetensors")
         let arrays = try loadArrays(url: checkpoint)
-        let cacheLength = config.windowSize
         let cacheDirectory =
             cache
             ?? FileManager.default.temporaryDirectory.appendingPathComponent("plamo-decoder")
         let compiler = ProgramCompiler(cache: cacheDirectory)
 
-        self.config = config
-        self.cacheLength = cacheLength
-        let layerText = try Self.layerText(config: config, index: 0, cacheLength: cacheLength)
-        self.layer = try ProgramRuntime(
-            url: compiler.compile(layerText, name: "decoder-layer"), computeUnits: computeUnits)
-        self.head = try ProgramRuntime(
-            url: compiler.compile(Self.headProgram(config: config).render(), name: "decoder-head"),
-            computeUnits: computeUnits)
-        self.layerWeights = try (0..<config.numHiddenLayers).map { index in
-            try Self.bindLayer(
-                config: config, index: index, cacheLength: cacheLength, arrays: arrays)
+        let slidingLength = config.windowSize
+        let fullLength = max(
+            config.windowSize, contextLength ?? config.initialContextLength ?? config.windowSize)
+        let lengths = (0..<config.numHiddenLayers).map { index in
+            (index + 1).isMultiple(of: max(config.slidingWindowPattern, 1))
+                ? fullLength : slidingLength
         }
+
+        let loader = DecoderLoader(
+            config: config, arrays: arrays, compiler: compiler, computeUnits: computeUnits)
+        let programs: DecoderPrograms
+        switch weightStorage {
+        case .resident:
+            programs = try loader.resident(lengths: lengths)
+        case .inputs:
+            programs = try loader.inputs(
+                lengths: lengths, slidingLength: slidingLength, fullLength: fullLength)
+        }
+
+        self.config = config
+        self.cacheLengths = lengths
+        self.layers = programs.layers
+        self.layerWeights = programs.layerWeights
+        self.head = programs.head
+        self.headWeights = programs.headWeights
         self.embedding = try Self.tensor(
             "model.embed_tokens.weight", shape: [config.vocabSize, config.hiddenSize],
             arrays: arrays)
-        self.finalNorm = try Self.tensor(
-            "model.norm.weight", shape: [config.hiddenSize], arrays: arrays, offset: 1)
-        self.headWeight = try Self.tensor(
-            "lm_head.weight", shape: [config.vocabSize, config.hiddenSize], arrays: arrays)
         self.rotary = try (0..<config.numHiddenLayers).map { index in
             Rotary(try Self.ropeParameters(config: config, index: index), headDim: config.headDim)
         }
         self.negOne = try MLMultiArray.fp16([-1], shape: [1])
         self.scale = try MLMultiArray.fp16([1 / Float(config.headDim).squareRoot()], shape: [1])
-        let zero = try MLMultiArray(
-            shape: [1, config.numKeyValueHeads, cacheLength, config.headDim].map {
-                NSNumber(value: $0)
-            }, dataType: .float16)
-        self.keys = Array(repeating: zero, count: config.numHiddenLayers)
-        self.values = Array(repeating: zero, count: config.numHiddenLayers)
+        let caches = try Self.emptyCaches(lengths: lengths, config: config)
+        self.emptyKeys = caches.keys
+        self.emptyValues = caches.values
+        self.keys = caches.keys
+        self.values = caches.values
     }
 
     /// Drops the cache, so the next token starts a new sequence.
     public mutating func reset() {
-        let zero = keys[0]
-        keys = Array(repeating: zero, count: config.numHiddenLayers)
-        values = Array(repeating: zero, count: config.numHiddenLayers)
+        keys = emptyKeys
+        values = emptyValues
         seen = 0
     }
 
     /// One decode step: the logits the model gives the token after `token`.
     public mutating func logits(forToken token: Int) throws -> [Float] {
+        try headLogits(consume(token))
+    }
+
+    /// Runs `token` through every layer and advances the caches, returning the last hidden state.
+    /// The vocabulary projection is deliberately separate: prefill runs it for one token, not all.
+    private mutating func consume(
+        _ token: Int, onLayer: ((Int, MLMultiArray) -> Void)? = nil
+    ) throws -> MLMultiArray {
         var hidden = try embeddingRow(token)
-        let mask = try maskArray()
-        let tables = try (0..<layerWeights.count).map { index in
+        var masks = [Int: MLMultiArray]()
+        for length in Set(cacheLengths) {
+            masks[length] = try maskArray(valid: min(seen + 1, length), length: length)
+        }
+        let tables = try (0..<layers.count).map { index in
             try ropeTable(layer: index, position: seen)
         }
-        for index in 0..<layerWeights.count {
+        for index in 0..<layers.count {
             var inputs = layerWeights[index]
             inputs["x"] = hidden
             inputs["cos"] = tables[index].0
             inputs["sin"] = tables[index].1
             inputs[Constant.negOne] = negOne
             inputs[Constant.scale] = scale
-            inputs[Constant.mask] = mask
+            inputs[Constant.mask] = masks[cacheLengths[index]]
             inputs["k_cache"] = keys[index]
             inputs["v_cache"] = values[index]
-            let output = try layer.predict(inputs)
+            let output = try layers[index].predict(inputs)
             guard let y = output["y"], let keptKeys = output["keys_trimmed"],
                 let keptValues = output["values_trimmed"]
             else { throw PlamoError.missingModelFile("decoder layer outputs") }
             hidden = y
             keys[index] = keptKeys
             values[index] = keptValues
+            onLayer?(index, y)
         }
         seen += 1
-        return try headLogits(hidden)
+        return hidden
     }
 
     /// The greedy token for `token`: the argmax of the logits.
     public mutating func nextToken(after token: Int) throws -> Int {
         let logits = try logits(forToken: token)
-        guard let best = logits.indices.max(by: { logits[$0] < logits[$1] }) else {
+        guard let best = Self.argmax(logits) else {
             throw PlamoError.missingModelFile("logits")
         }
         return best
+    }
+
+    /// Prefills `prompt` and returns the logits after its last token. Only the last token pays for
+    /// the vocabulary projection, which is the expensive part of a step.
+    public mutating func prefill(_ prompt: [Int32]) throws -> [Float] {
+        reset()
+        guard let last = prompt.last else {
+            throw PlamoError.invalidRequest(reason: "empty token list")
+        }
+        for token in prompt.dropLast() { _ = try consume(Int(token)) }
+        return try logits(forToken: Int(last))
+    }
+
+    /// Greedy decode, matching `PlamoModel.generate`: stop ids are not included in the result.
+    public mutating func generate(
+        prompt: [Int32], maxTokens: Int, stopIDs: Set<Int32>
+    ) throws -> [Int32] {
+        guard maxTokens >= 0 else {
+            throw PlamoError.invalidRequest(reason: "max_tokens \(maxTokens)")
+        }
+        guard !prompt.isEmpty else {
+            throw PlamoError.invalidRequest(reason: "empty token list")
+        }
+        guard maxTokens > 0 else {
+            reset()
+            return []
+        }
+        var nextLogits = try prefill(prompt)
+        var produced = [Int32]()
+        produced.reserveCapacity(maxTokens)
+        while produced.count < maxTokens {
+            guard let next = Self.argmax(nextLogits) else {
+                throw PlamoError.missingModelFile("logits")
+            }
+            let token = Int32(next)
+            if stopIDs.contains(token) { break }
+            produced.append(token)
+            if produced.count < maxTokens { nextLogits = try logits(forToken: next) }
+        }
+        return produced
+    }
+
+    /// One forward pass for `debug`: the last token's per-layer states and final logits.
+    public mutating func trace(prompt: [Int32]) throws -> StageTrace {
+        reset()
+        guard let last = prompt.last else {
+            throw PlamoError.invalidRequest(reason: "empty token list")
+        }
+        var stages = [(String, [Float])]()
+        for token in prompt.dropLast() { _ = try consume(Int(token)) }
+        stages.append(("embed", try embeddingRow(Int(last)).floats()))
+        let hidden = try consume(Int(last)) { index, y in
+            stages.append(("L\(index).mlp", y.floats()))
+        }
+        return StageTrace(stages: stages, top: try headLogits(hidden), ids: prompt)
     }
 
     /// The embedding row for `token`, as the graph's `[1, hidden]` input.
@@ -152,12 +251,12 @@ public struct CoreMLDecoder {
     /// Zero for a cache row that holds a token, the dead value for a row not reached yet.
     ///
     /// The trim appends at the end and drops from the front, so the rows holding tokens are the
-    /// last `seen + 1` of the cache.
-    private func maskArray() throws -> MLMultiArray {
-        let valid = min(seen + 1, cacheLength)
-        var values = [Float](repeating: Constant.maskedScore, count: cacheLength)
-        for index in (cacheLength - valid)..<cacheLength { values[index] = 0 }
-        return try MLMultiArray.fp16(values, shape: [1, 1, cacheLength])
+    /// last `valid` of the cache.
+    private func maskArray(valid: Int, length: Int) throws -> MLMultiArray {
+        let valid = min(max(valid, 0), length)
+        var values = [Float](repeating: Constant.maskedScore, count: length)
+        for index in (length - valid)..<length { values[index] = 0 }
+        return try MLMultiArray.fp16(values, shape: [1, 1, length])
     }
 
     /// The RoPE tables for one layer at `position`, shaped as the graph's inputs.
@@ -169,13 +268,22 @@ public struct CoreMLDecoder {
 
     /// The final norm and lm_head, which turn the last block's hidden state into logits.
     private func headLogits(_ hidden: MLMultiArray) throws -> [Float] {
-        let output = try head.predict([
-            "h": hidden, "w_final_norm": finalNorm, "w_lm_head": headWeight,
-        ])
+        var inputs = headWeights
+        inputs["h"] = hidden
+        let output = try head.predict(inputs)
         guard let logits = output["logits"] else {
             throw PlamoError.missingModelFile("logits")
         }
         return logits.floats()
+    }
+
+    /// The first index holding the largest value, which is what MLX's argmax returns on a tie.
+    private static func argmax(_ values: [Float]) -> Int? {
+        guard var best = values.indices.first else { return nil }
+        for index in values.indices.dropFirst() where values[index] > values[best] {
+            best = index
+        }
+        return best
     }
 }
 
@@ -203,6 +311,23 @@ extension CoreMLDecoder {
         return bound
     }
 
+    /// Zero-filled key and value caches, one pair per layer.
+    private static func emptyCaches(
+        lengths: [Int], config: PlamoConfig
+    ) throws -> (keys: [MLMultiArray], values: [MLMultiArray]) {
+        var keys = [MLMultiArray]()
+        var values = [MLMultiArray]()
+        for length in lengths {
+            let shape = [1, config.numKeyValueHeads, length, config.headDim]
+            let zero = try MLMultiArray.fp16(
+                [Float](repeating: 0, count: length * config.numKeyValueHeads * config.headDim),
+                shape: shape)
+            keys.append(zero)
+            values.append(zero)
+        }
+        return (keys, values)
+    }
+
     /// One checkpoint tensor as the graph declares it: dequantized, offset and in fp16.
     ///
     /// The weight keeps the checkpoint's own `[out, in]` order; the graph transposes it inside the
@@ -211,6 +336,20 @@ extension CoreMLDecoder {
     internal static func tensor(
         _ checkpoint: String, shape: [Int], arrays: [String: MLXArray], offset: Float = 0
     ) throws -> MLMultiArray {
+        let bytes = try tensorData(checkpoint, shape: shape, arrays: arrays, offset: offset)
+        let result = try MLMultiArray(
+            shape: shape.map { NSNumber(value: $0) }, dataType: .float16)
+        bytes.withUnsafeBytes { source in
+            guard let address = source.baseAddress else { return }
+            result.dataPointer.copyMemory(from: address, byteCount: bytes.count)
+        }
+        return result
+    }
+
+    /// One checkpoint tensor's fp16 bytes, for a resident blob instead of a prediction input.
+    internal static func tensorData(
+        _ checkpoint: String, shape: [Int], arrays: [String: MLXArray], offset: Float = 0
+    ) throws -> Data {
         guard let packed = arrays[checkpoint] else {
             throw PlamoError.missingModelFile(checkpoint)
         }
@@ -222,8 +361,12 @@ extension CoreMLDecoder {
             value = dequantized(packed, scales: scales, biases: biases, groupSize: 64, bits: 4)
         }
         // A norm weight is stored as `actual - offset`; the graph needs the actual value.
-        if offset != 0 { value = value + offset }
-        return try half(value, shape: shape)
+        if offset != 0 { value = add(value, offset) }
+        let bytes = value.asType(.float16).asData(access: .copy).data
+        guard bytes.count == shape.reduce(1, *) * MemoryLayout<UInt16>.size else {
+            throw PlamoError.invalidConfig(field: "tensor shape")
+        }
+        return bytes
     }
 
     /// An MLX tensor as an fp16 `MLMultiArray`, copied as raw bytes.
@@ -257,14 +400,24 @@ extension CoreMLDecoder {
     }
 
     /// The final RMSNorm and the lm_head matmul as one small program.
-    internal static func headProgram(config: PlamoConfig) -> MILText {
+    internal static func headProgram(
+        config: PlamoConfig, weightOffsets: [String: UInt64]? = nil
+    ) -> MILText {
         var program = MILText()
         let hidden = config.hiddenSize
         let vocab = config.vocabSize
         let h = MILText.Tensor("h", [1, 1, hidden])
         let weight = MILText.Tensor("w_final_norm", [hidden])
         let lmHead = MILText.Tensor("w_lm_head", [vocab, hidden])
-        for tensor in [h, weight, lmHead] { program.addInput(tensor) }
+        program.addInput(h)
+        for tensor in [weight, lmHead] {
+            if let offset = weightOffsets?[tensor.name] {
+                program.constant(
+                    tensor, fileName: "@model_path/weights/weight.bin", offset: offset)
+            } else {
+                program.addInput(tensor)
+            }
+        }
 
         // The decoder's last layer yields [1, 1, hidden]; the norm and lm_head work on one row.
         let flat = MILText.Tensor("h_flat", [1, hidden])
