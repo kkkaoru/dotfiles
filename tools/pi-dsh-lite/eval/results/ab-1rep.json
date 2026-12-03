@@ -1,0 +1,408 @@
+{
+  "meta": {
+    "model": "cloudflare-ai-gateway/workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+    "repetitions": 1,
+    "generatedAt": "2026-12-03T19:28:10.231Z"
+  },
+  "cases": [
+    {
+      "id": "exact-json",
+      "on": {
+        "runs": 1,
+        "quality": {
+          "count": 1,
+          "mean": 1,
+          "median": 1,
+          "p95": 1,
+          "min": 1,
+          "max": 1
+        },
+        "latencyMs": {
+          "count": 1,
+          "mean": 33426,
+          "median": 33426,
+          "p95": 33426,
+          "min": 33426,
+          "max": 33426
+        },
+        "answerChars": {
+          "count": 1,
+          "mean": 21,
+          "median": 21,
+          "p95": 21,
+          "min": 21,
+          "max": 21
+        },
+        "passRate": 1
+      },
+      "off": {
+        "runs": 1,
+        "quality": {
+          "count": 1,
+          "mean": 1,
+          "median": 1,
+          "p95": 1,
+          "min": 1,
+          "max": 1
+        },
+        "latencyMs": {
+          "count": 1,
+          "mean": 18118,
+          "median": 18118,
+          "p95": 18118,
+          "min": 18118,
+          "max": 18118
+        },
+        "answerChars": {
+          "count": 1,
+          "mean": 21,
+          "median": 21,
+          "p95": 21,
+          "min": 21,
+          "max": 21
+        },
+        "passRate": 1
+      },
+      "delta": {
+        "qualityMean": 0,
+        "qualityMedian": 0,
+        "latencyMedianMs": 15308,
+        "passRate": 0
+      },
+      "failedOn": [],
+      "failedOff": []
+    },
+    {
+      "id": "single-command",
+      "on": {
+        "runs": 1,
+        "quality": {
+          "count": 1,
+          "mean": 1,
+          "median": 1,
+          "p95": 1,
+          "min": 1,
+          "max": 1
+        },
+        "latencyMs": {
+          "count": 1,
+          "mean": 2554,
+          "median": 2554,
+          "p95": 2554,
+          "min": 2554,
+          "max": 2554
+        },
+        "answerChars": {
+          "count": 1,
+          "mean": 25,
+          "median": 25,
+          "p95": 25,
+          "min": 25,
+          "max": 25
+        },
+        "passRate": 1
+      },
+      "off": {
+        "runs": 1,
+        "quality": {
+          "count": 1,
+          "mean": 1,
+          "median": 1,
+          "p95": 1,
+          "min": 1,
+          "max": 1
+        },
+        "latencyMs": {
+          "count": 1,
+          "mean": 3609,
+          "median": 3609,
+          "p95": 3609,
+          "min": 3609,
+          "max": 3609
+        },
+        "answerChars": {
+          "count": 1,
+          "mean": 25,
+          "median": 25,
+          "p95": 25,
+          "min": 25,
+          "max": 25
+        },
+        "passRate": 1
+      },
+      "delta": {
+        "qualityMean": 0,
+        "qualityMedian": 0,
+        "latencyMedianMs": -1055,
+        "passRate": 0
+      },
+      "failedOn": [],
+      "failedOff": []
+    },
+    {
+      "id": "one-sentence-cause",
+      "on": {
+        "runs": 1,
+        "quality": {
+          "count": 1,
+          "mean": 1,
+          "median": 1,
+          "p95": 1,
+          "min": 1,
+          "max": 1
+        },
+        "latencyMs": {
+          "count": 1,
+          "mean": 8486,
+          "median": 8486,
+          "p95": 8486,
+          "min": 8486,
+          "max": 8486
+        },
+        "answerChars": {
+          "count": 1,
+          "mean": 103,
+          "median": 103,
+          "p95": 103,
+          "min": 103,
+          "max": 103
+        },
+        "passRate": 1
+      },
+      "off": {
+        "runs": 1,
+        "quality": {
+          "count": 1,
+          "mean": 1,
+          "median": 1,
+          "p95": 1,
+          "min": 1,
+          "max": 1
+        },
+        "latencyMs": {
+          "count": 1,
+          "mean": 3470,
+          "median": 3470,
+          "p95": 3470,
+          "min": 3470,
+          "max": 3470
+        },
+        "answerChars": {
+          "count": 1,
+          "mean": 142,
+          "median": 142,
+          "p95": 142,
+          "min": 142,
+          "max": 142
+        },
+        "passRate": 1
+      },
+      "delta": {
+        "qualityMean": 0,
+        "qualityMedian": 0,
+        "latencyMedianMs": 5016,
+        "passRate": 0
+      },
+      "failedOn": [],
+      "failedOff": []
+    },
+    {
+      "id": "pytest-function",
+      "on": {
+        "runs": 1,
+        "quality": {
+          "count": 1,
+          "mean": 1,
+          "median": 1,
+          "p95": 1,
+          "min": 1,
+          "max": 1
+        },
+        "latencyMs": {
+          "count": 1,
+          "mean": 2654,
+          "median": 2654,
+          "p95": 2654,
+          "min": 2654,
+          "max": 2654
+        },
+        "answerChars": {
+          "count": 1,
+          "mean": 54,
+          "median": 54,
+          "p95": 54,
+          "min": 54,
+          "max": 54
+        },
+        "passRate": 1
+      },
+      "off": {
+        "runs": 1,
+        "quality": {
+          "count": 1,
+          "mean": 1,
+          "median": 1,
+          "p95": 1,
+          "min": 1,
+          "max": 1
+        },
+        "latencyMs": {
+          "count": 1,
+          "mean": 4880,
+          "median": 4880,
+          "p95": 4880,
+          "min": 4880,
+          "max": 4880
+        },
+        "answerChars": {
+          "count": 1,
+          "mean": 54,
+          "median": 54,
+          "p95": 54,
+          "min": 54,
+          "max": 54
+        },
+        "passRate": 1
+      },
+      "delta": {
+        "qualityMean": 0,
+        "qualityMedian": 0,
+        "latencyMedianMs": -2226,
+        "passRate": 0
+      },
+      "failedOn": [],
+      "failedOff": []
+    },
+    {
+      "id": "three-bullets",
+      "on": {
+        "runs": 1,
+        "quality": {
+          "count": 1,
+          "mean": 1,
+          "median": 1,
+          "p95": 1,
+          "min": 1,
+          "max": 1
+        },
+        "latencyMs": {
+          "count": 1,
+          "mean": 3069,
+          "median": 3069,
+          "p95": 3069,
+          "min": 3069,
+          "max": 3069
+        },
+        "answerChars": {
+          "count": 1,
+          "mean": 261,
+          "median": 261,
+          "p95": 261,
+          "min": 261,
+          "max": 261
+        },
+        "passRate": 1
+      },
+      "off": {
+        "runs": 1,
+        "quality": {
+          "count": 1,
+          "mean": 1,
+          "median": 1,
+          "p95": 1,
+          "min": 1,
+          "max": 1
+        },
+        "latencyMs": {
+          "count": 1,
+          "mean": 3856,
+          "median": 3856,
+          "p95": 3856,
+          "min": 3856,
+          "max": 3856
+        },
+        "answerChars": {
+          "count": 1,
+          "mean": 317,
+          "median": 317,
+          "p95": 317,
+          "min": 317,
+          "max": 317
+        },
+        "passRate": 1
+      },
+      "delta": {
+        "qualityMean": 0,
+        "qualityMedian": 0,
+        "latencyMedianMs": -787,
+        "passRate": 0
+      },
+      "failedOn": [],
+      "failedOff": []
+    }
+  ],
+  "totals": {
+    "on": {
+      "runs": 5,
+      "quality": {
+        "count": 5,
+        "mean": 1,
+        "median": 1,
+        "p95": 1,
+        "min": 1,
+        "max": 1
+      },
+      "latencyMs": {
+        "count": 5,
+        "mean": 10037.8,
+        "median": 3069,
+        "p95": 33426,
+        "min": 2554,
+        "max": 33426
+      },
+      "answerChars": {
+        "count": 5,
+        "mean": 92.8,
+        "median": 54,
+        "p95": 261,
+        "min": 21,
+        "max": 261
+      },
+      "passRate": 1
+    },
+    "off": {
+      "runs": 5,
+      "quality": {
+        "count": 5,
+        "mean": 1,
+        "median": 1,
+        "p95": 1,
+        "min": 1,
+        "max": 1
+      },
+      "latencyMs": {
+        "count": 5,
+        "mean": 6786.6,
+        "median": 3856,
+        "p95": 18118,
+        "min": 3470,
+        "max": 18118
+      },
+      "answerChars": {
+        "count": 5,
+        "mean": 111.8,
+        "median": 54,
+        "p95": 317,
+        "min": 21,
+        "max": 317
+      },
+      "passRate": 1
+    },
+    "delta": {
+      "qualityMean": 0,
+      "qualityMedian": 0,
+      "latencyMedianMs": -787,
+      "passRate": 0
+    }
+  }
+}
