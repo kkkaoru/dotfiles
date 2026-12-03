@@ -74,25 +74,17 @@
     "./packages/pi-effort-manager",
     "./packages/pi-plamo-translate",
     "./packages/pi-my-gemini-api",
-    "./packages/pi-my-clinepass-provider",
     "npm:pi-ollama-cloud",
-    "./packages/pi-my-cursor-provider",
-    "./packages/pi-my-devin-cli-provider",
-    "./packages/pi-claudex-provider",
-    "./packages/pi-claude-agent-sdk-provider",
-    "./packages/pi-lazy-external-extensions",
     "npm:pi-web-access@0.37.0",
     "./packages/executor-skills",
     "npm:@ogulcancelik/pi-herdr",
     "git:github.com/DietrichGebert/ponytail",
-    "npm:pi-apple-fm",
     "npm:pi-chrome"
   ],
   "extensionChangelogVersions": {
     "{\"source\":\"npm:pi-ollama-cloud\",\"scope\":\"user\"}": "0.13.1",
     "{\"source\":\"npm:pi-web-access@0.37.0\",\"scope\":\"user\"}": "0.37.0",
-    "{\"source\":\"npm:pi-chrome\",\"scope\":\"user\"}": "0.15.57",
-    "{\"source\":\"npm:pi-apple-fm\",\"scope\":\"user\"}": "0.1.1"
+    "{\"source\":\"npm:pi-chrome\",\"scope\":\"user\"}": "0.15.57"
   },
   "hideThinkingBlock": false
 }
