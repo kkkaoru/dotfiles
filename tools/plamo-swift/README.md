@@ -12,9 +12,12 @@ Which server a machine can run, and the setup steps for a macOS version other th
 
 - `Sources/PlamoCore/Tokenizer.swift` — replays PLaMo 3's Unigram trie; `scripts/dump-tokenizer.py`
   dumps the trie from the model's own `tokenization_plamo.py` so the Swift side only walks it.
-- `Sources/PlamoCore/Model.swift` — the plamo3 decoder: quantized 4-bit affine (group 64) matmuls,
-  the four distinct RMSNorm offsets, GQA with q/k norm before RoPE, sliding-window and full attention
-  alternating every 8 layers, KV cache with window trimming.
+- `Sources/PlamoCore/Model.swift` — the plamo3 decoder used by the explicit MLX/Metal backend:
+  quantized 4-bit affine (group 64) matmuls, the four distinct RMSNorm offsets, GQA with q/k norm
+  before RoPE, sliding-window and full attention alternating every 8 layers, KV cache with window
+  trimming.
+- `Sources/PlamoCore/CoreML/` — the default Core ML backend: a Swift-driven MIL/protobuf encoder,
+  `coremlc` compilation, blob-backed resident weights, and per-layer sliding/full-attention caches.
 - `Sources/PlamoCore/Server.swift` — HTTP/1.1 on Network.framework, keep-alive included: one
   listener on `127.0.0.1:<port>` and, with `--socket`, a second on a Unix socket. Requests are
   served concurrently on a task group, so a second translation never waits for the first.
@@ -23,21 +26,74 @@ Which server a machine can run, and the setup steps for a macOS version other th
   `--idle-seconds` without a completion, exactly like `scripts/plamo-mlx-server.py`, and drops the
   weights into a lukewarm state after `--lukewarm-seconds` (default 60) of the same idle.
 - `Tests/PlamoCoreTests/` — tokenizer, options, HTTP parsing and the router's status codes
-  (`swift test`, 18 tests).
+  (`bash scripts/check.sh`: 173 tests, 95% per-file coverage gate; current total 98.19%).
+
+## Backends
+
+The default backend is `npu`. It builds the decoder as Core ML programs and asks for `.all`, which
+keeps the Neural Engine eligible while allowing Core ML to place work on the GPU or CPU. The MLX
+4-bit `PlamoModel` is not constructed on this path. On a machine without a Neural Engine, `.all`
+still lets Core ML use the GPU and CPU. If Core ML cannot be built or loaded at all, the runtime
+falls back to MLX/Metal and records the reason.
+
+```sh
+plamo-swift serve --model <dir>                  # npu: Core ML, Neural Engine eligible
+plamo-swift serve --model <dir> --backend gpu    # explicit MLX/Metal
+plamo-swift serve --model <dir> --backend cpu    # Core ML .cpuOnly; never the GPU
+```
+
+`--backend gpu` is the direct MLX/Metal path and never tries Core ML. `--backend cpu` never falls
+back to the GPU. Every command reports the effective backend: `load`, `generate`, `bench`, `debug`
+and the server's start-up line include `backend ...`, and a Core ML failure includes the fallback
+reason. `npu` means the Core ML path was requested; `.all` is an eligibility request, not proof that
+a particular operation ran on the Neural Engine. `load`, `bench` and `debug` therefore describe the
+requested compute units rather than claiming measured ANE placement.
+
+The Core ML backend keeps decoder weights resident instead of passing them as inputs on every
+prediction. It compiles one blob-backed program per decoder layer plus a resident final-norm and
+vocabulary-head program. The compiler cache key includes the MIL text and weight bytes, so a
+changed checkpoint cannot reuse stale constants. The original weight-input representation remains
+available internally for A/B verification and manual fallback; a normal Core ML initialization
+failure still falls back to MLX/Metal.
+
+On the real checkpoint, the resident representation produced the same eight greedy tokens as the
+weight-input representation. Measured on the M5 Pro with the same weights and inputs:
+
+| measurement | weight inputs | resident weights | change |
+| --- | ---: | ---: | ---: |
+| 12-token prefill | 963.64 ms | 316.24 ms | 3.05× faster |
+| eight decode steps | 812.15 ms | 300.58 ms | 2.70× faster |
+| cold load | 0.997 s | 9.769 s | compile cost |
+| warm load | 0.637 s | 1.187 s | cache/load cost |
+
+The sustained-inference win is therefore paid for with a much larger cold compile: resident mode
+creates 17 artifacts instead of two shared graphs. Short-lived processes can prefer `--backend gpu`;
+long-running Core ML serving amortizes the compile through the cache. These timings measure latency,
+not device placement: `.all` does not prove that any operation ran on the Neural Engine.
 
 ## Parity
 
 `scripts/check-parity.py <model> .build/release/plamo-swift <tokenizer blob>` compares greedy output
 with `mlx_lm.generate` on a fixed prompt set (ja→en, en→ja, a long English sentence, code, mixed
 Japanese/English). Four of five match token for token; `mixed` differs on one near-tie word
-(`memory` where `mlx_lm` says `Memory`), which the build from before the chained decode produces too:
+(`memory` where `mlx_lm` says `Memory`). The explicit MLX/Metal backend makes the same choice, so
+this is a pre-existing MLX/Python difference rather than a Core ML regression:
 
 ```
 ok   ja->en: "Hello, world."
 ok   en->ja: "Hello, world."
 ok   long: "The quick brown fox jumps over the lazy dog and keeps runnin"
 ok   code: "def add(a, b):\n    return a + b"
-ok   mixed: "I want to speed up inference with MLX. I want to keep memory"
+FAIL mixed: "I want to speed up inference with MLX. I want to keep memory"
+     python: "I want to speed up inference with MLX. I want to keep Memory"
+```
+
+The NPU and explicit MLX backends produce identical text for all five prompts. The real-checkpoint
+A/B tests are gated on `PLAMO_DECODER`; run them with:
+
+```
+PLAMO_DECODER=<model dir> swift test --filter realLayerAB
+PLAMO_DECODER=<model dir> swift test --filter realDecoderAB
 ```
 
 Top-5 logits of the 18-token Japanese prompt: Swift `7272 25.36, 44835 19.77, 6238 12.82, 72 11.04`
