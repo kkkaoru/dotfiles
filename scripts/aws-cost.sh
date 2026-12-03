@@ -12,7 +12,9 @@ profile="${AWS_COST_PROFILE:-personal}"
 start=$(date -u -v-1d +%Y-%m-%d)
 end=$(date -u +%Y-%m-%d)
 
-aws ce get-cost-and-usage \
+# A locked aws-vault keychain makes the credential helper wait on a password dialog that a
+# background poll can never answer, so give up instead of hanging the row.
+timeout 25 aws ce get-cost-and-usage \
   --profile "$profile" \
   --time-period "Start=$start,End=$end" \
   --granularity DAILY \
