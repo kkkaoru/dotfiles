@@ -26,7 +26,7 @@ Which server a machine can run, and the setup steps for a macOS version other th
   `--idle-seconds` without a completion, exactly like `scripts/plamo-mlx-server.py`, and drops the
   weights into a lukewarm state after `--lukewarm-seconds` (default 60) of the same idle.
 - `Tests/PlamoCoreTests/` — tokenizer, options, HTTP parsing and the router's status codes
-  (`bash scripts/check.sh`: 173 tests, 95% per-file coverage gate; current total 98.19%).
+  (`bash scripts/check.sh`: 180 tests, 95% per-file coverage gate; current total 98.41%).
 
 ## Backends
 
@@ -70,6 +70,23 @@ The sustained-inference win is therefore paid for with a much larger cold compil
 creates 17 artifacts instead of two shared graphs. Short-lived processes can prefer `--backend gpu`;
 long-running Core ML serving amortizes the compile through the cache. These timings measure latency,
 not device placement: `.all` does not prove that any operation ran on the Neural Engine.
+
+The host side of the generation path was then optimized without changing the graphs: masks are
+allocated once per cache length and updated one row at a time, layers of the same attention kind
+share a RoPE table, and greedy decoding reads the fp16 head output directly instead of converting
+107,520 logits to `[Float]`. `bench` uses that same direct-argmax path as `generate`; diagnostic
+`prefill`/`logits` timings remain separate. Warm medians on the same 12-token prompt:
+
+| generation path | before | after | change |
+| --- | ---: | ---: | ---: |
+| 12-token prefill | 260.82 ms | 199.27 ms | 1.31× faster |
+| eight decode steps | 291.07 ms | 196.53 ms | 1.48× faster |
+
+Two larger structural candidates were measured but not enabled. Multi-function residency produced
+exact layer outputs and halved compile time and artifact size, but warm loading was slightly slower
+and the only consumer, batched prefill, did not meet the parity gate. A full 16-layer batched
+prefill matched the greedy token, but its logits differed by 0.074219 and caches by 0.027344, so it
+was rejected rather than weakening the gate.
 
 ## Parity
 

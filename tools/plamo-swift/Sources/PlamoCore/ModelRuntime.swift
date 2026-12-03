@@ -406,7 +406,7 @@ extension ModelRuntime {
                 tokens: ids.count, build: build, eval: Date().timeIntervalSince(evalStarted))
         case .coreML(var decoder):
             let started = Date()
-            _ = try decoder.prefill(ids)
+            _ = try decoder.prefillToken(ids)
             let elapsed = Date().timeIntervalSince(started)
             engine = .coreML(decoder)
             return ForwardTiming(tokens: ids.count, build: 0, eval: elapsed)
@@ -434,26 +434,16 @@ extension ModelRuntime {
             let count = Double(max(steps, 1))
             return ForwardTiming(tokens: steps, build: build / count, eval: eval / count)
         case .coreML(var decoder):
-            var logits = try decoder.prefill(prompt)
+            var next = try decoder.prefillToken(prompt)
             var elapsed = 0.0
             for _ in 0..<steps {
-                guard let next = Self.argmax(logits) else { break }
                 let started = Date()
-                logits = try decoder.logits(forToken: next)
+                next = try decoder.nextToken(after: next)
                 elapsed += Date().timeIntervalSince(started)
             }
             engine = .coreML(decoder)
             let count = Double(max(steps, 1))
             return ForwardTiming(tokens: steps, build: 0, eval: elapsed / count)
         }
-    }
-
-    /// The first index holding the largest value, matching MLX's argmax tie-breaking.
-    private static func argmax(_ values: [Float]) -> Int? {
-        guard var best = values.indices.first else { return nil }
-        for index in values.indices.dropFirst() where values[index] > values[best] {
-            best = index
-        }
-        return best
     }
 }

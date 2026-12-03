@@ -51,6 +51,53 @@ struct CoreMLDecoderTests {
         #expect(again == first)
     }
 
+    @Test("the generation path matches the diagnostic logits path")
+    func generationPathMatchesDiagnosticLogits() throws {
+        let (directory, _) = try Self.tiny()
+        let config = try TinyModel.config()
+        let prompt: [Int32] = [config.bosTokenId, 4, 5, 6, 7, 8]
+        var diagnostic = try CoreMLDecoder(directory: directory)
+        var generation = try CoreMLDecoder(directory: directory)
+        let expected = try Self.argmax(diagnostic.prefill(prompt))
+        let actual = try generation.prefillToken(prompt)
+        #expect(actual == expected)
+        let expectedNext = try Self.argmax(diagnostic.logits(forToken: expected))
+        let actualNext = try generation.nextToken(after: actual)
+        #expect(actualNext == expectedNext)
+    }
+
+    @Test("empty prompts, zero tokens, and negative token counts are handled")
+    func emptyAndZeroTokenPaths() throws {
+        let (directory, _) = try Self.tiny()
+        let config = try TinyModel.config()
+        var decoder = try CoreMLDecoder(directory: directory)
+        #expect(throws: PlamoError.self) { _ = try decoder.prefillToken([]) }
+        #expect(throws: PlamoError.self) {
+            _ = try decoder.generate(prompt: [], maxTokens: 1, stopIDs: [])
+        }
+        #expect(throws: PlamoError.self) {
+            _ = try decoder.generate(prompt: [config.bosTokenId], maxTokens: -1, stopIDs: [])
+        }
+        #expect(
+            try decoder.generate(prompt: [config.bosTokenId], maxTokens: 0, stopIDs: []).isEmpty)
+    }
+
+    @Test("layers of one attention kind share a RoPE table", arguments: [1, 3])
+    func sharedRopeTables(pattern: Int) throws {
+        let directory = try Fixtures.temporaryDirectory("coreml-shared-rope")
+        try TinyModel.write(to: directory)
+        let url = directory.appendingPathComponent("config.json")
+        var object = try #require(
+            JSONSerialization.jsonObject(with: Data(TinyModel.configJSON.utf8)) as? [String: Any])
+        object["sliding_window_pattern"] = pattern
+        try JSONSerialization.data(withJSONObject: object).write(to: url)
+        let config = try TinyModel.config()
+        var decoder = try CoreMLDecoder(directory: directory)
+        let tokens = try decoder.generate(
+            prompt: [config.bosTokenId, 4, 5, 6], maxTokens: 2, stopIDs: [])
+        #expect(tokens.count == 2)
+    }
+
     @Test("a token outside the vocabulary is rejected")
     func rejectsATokenOutsideTheVocabulary() throws {
         let (directory, _) = try Self.tiny()
@@ -221,5 +268,12 @@ struct CoreMLDecoderTests {
         var decoder = try CoreMLDecoder(directory: directory)
         let actual = try decoder.generate(prompt: prompt, maxTokens: 4, stopIDs: [])
         #expect(actual == expected)
+        // The second pass starts by resetting a fully saturated cache and its reusable masks.
+        let again = try decoder.generate(prompt: prompt, maxTokens: 4, stopIDs: [])
+        #expect(again == expected)
+    }
+
+    private static func argmax(_ values: [Float]) throws -> Int {
+        try #require(values.indices.max { values[$0] < values[$1] })
     }
 }

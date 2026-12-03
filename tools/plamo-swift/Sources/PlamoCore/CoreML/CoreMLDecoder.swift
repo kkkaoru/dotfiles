@@ -40,12 +40,17 @@ public struct CoreMLDecoder {
     private let rotary: [Rotary]
     /// Cache capacity per layer: the sliding window on sliding layers, the context on full ones.
     public let cacheLengths: [Int]
+    private let uniqueCacheLengths: [Int]
     private let emptyKeys: [MLMultiArray]
     private let emptyValues: [MLMultiArray]
     private let negOne: MLMultiArray
     private let scale: MLMultiArray
     private var keys: [MLMultiArray]
     private var values: [MLMultiArray]
+    /// One reusable mask per cache length. A step only changes one row from masked to valid, so
+    /// rebuilding the whole array for every layer was pure host overhead.
+    private var masks: [Int: MLMultiArray]
+    private var maskValid: [Int: Int]
     /// How many tokens this decoder has consumed, which is what the mask is derived from.
     private var seen = 0
 
@@ -102,6 +107,7 @@ public struct CoreMLDecoder {
 
         self.config = config
         self.cacheLengths = lengths
+        self.uniqueCacheLengths = Array(Set(lengths))
         self.layers = programs.layers
         self.layerWeights = programs.layerWeights
         self.head = programs.head
@@ -119,12 +125,27 @@ public struct CoreMLDecoder {
         self.emptyValues = caches.values
         self.keys = caches.keys
         self.values = caches.values
+        var masks = [Int: MLMultiArray]()
+        var maskValid = [Int: Int]()
+        for length in Set(lengths) {
+            masks[length] = try MLMultiArray.fp16(
+                [Float](repeating: Constant.maskedScore, count: length),
+                shape: [1, 1, length])
+            maskValid[length] = 0
+        }
+        self.masks = masks
+        self.maskValid = maskValid
     }
 
     /// Drops the cache, so the next token starts a new sequence.
     public mutating func reset() {
         keys = emptyKeys
         values = emptyValues
+        for (length, mask) in masks {
+            let pointer = mask.dataPointer.bindMemory(to: Float16.self, capacity: length)
+            for index in 0..<length { pointer[index] = Float16(Constant.maskedScore) }
+            maskValid[length] = 0
+        }
         seen = 0
     }
 
@@ -139,18 +160,41 @@ public struct CoreMLDecoder {
         _ token: Int, onLayer: ((Int, MLMultiArray) -> Void)? = nil
     ) throws -> MLMultiArray {
         var hidden = try embeddingRow(token)
-        var masks = [Int: MLMultiArray]()
-        for length in Set(cacheLengths) {
-            masks[length] = try maskArray(valid: min(seen + 1, length), length: length)
+        for length in uniqueCacheLengths {
+            let valid = min(seen + 1, length)
+            let previous = maskValid[length] ?? 0
+            if valid > previous, let mask = masks[length] {
+                let pointer = mask.dataPointer.bindMemory(to: Float16.self, capacity: length)
+                for index in (length - valid)..<(length - previous) { pointer[index] = 0 }
+                maskValid[length] = valid
+            }
         }
-        let tables = try (0..<layers.count).map { index in
-            try ropeTable(layer: index, position: seen)
-        }
+        var slidingTables: (MLMultiArray, MLMultiArray)?
+        var fullTables: (MLMultiArray, MLMultiArray)?
         for index in 0..<layers.count {
+            let isFull = (index + 1).isMultiple(of: max(config.slidingWindowPattern, 1))
+            let tables: (MLMultiArray, MLMultiArray)
+            if isFull {
+                if let cached = fullTables {
+                    tables = cached
+                } else {
+                    let made = try ropeTable(layer: index, position: seen)
+                    fullTables = made
+                    tables = made
+                }
+            } else {
+                if let cached = slidingTables {
+                    tables = cached
+                } else {
+                    let made = try ropeTable(layer: index, position: seen)
+                    slidingTables = made
+                    tables = made
+                }
+            }
             var inputs = layerWeights[index]
             inputs["x"] = hidden
-            inputs["cos"] = tables[index].0
-            inputs["sin"] = tables[index].1
+            inputs["cos"] = tables.0
+            inputs["sin"] = tables.1
             inputs[Constant.negOne] = negOne
             inputs[Constant.scale] = scale
             inputs[Constant.mask] = masks[cacheLengths[index]]
@@ -171,11 +215,18 @@ public struct CoreMLDecoder {
 
     /// The greedy token for `token`: the argmax of the logits.
     public mutating func nextToken(after token: Int) throws -> Int {
-        let logits = try logits(forToken: token)
-        guard let best = Self.argmax(logits) else {
-            throw PlamoError.missingModelFile("logits")
+        try headArgmax(consume(token))
+    }
+
+    /// Prefills `prompt` and returns the greedy token after its last token. This is the generation
+    /// path: it avoids materializing 107,520 logits as a Swift `[Float]` just to take the argmax.
+    internal mutating func prefillToken(_ prompt: [Int32]) throws -> Int {
+        reset()
+        guard let last = prompt.last else {
+            throw PlamoError.invalidRequest(reason: "empty token list")
         }
-        return best
+        for token in prompt.dropLast() { _ = try consume(Int(token)) }
+        return try headArgmax(consume(Int(last)))
     }
 
     /// Prefills `prompt` and returns the logits after its last token. Only the last token pays for
@@ -203,17 +254,14 @@ public struct CoreMLDecoder {
             reset()
             return []
         }
-        var nextLogits = try prefill(prompt)
+        var next = try prefillToken(prompt)
         var produced = [Int32]()
         produced.reserveCapacity(maxTokens)
         while produced.count < maxTokens {
-            guard let next = Self.argmax(nextLogits) else {
-                throw PlamoError.missingModelFile("logits")
-            }
             let token = Int32(next)
             if stopIDs.contains(token) { break }
             produced.append(token)
-            if produced.count < maxTokens { nextLogits = try logits(forToken: next) }
+            if produced.count < maxTokens { next = try nextToken(after: next) }
         }
         return produced
     }
@@ -244,19 +292,9 @@ public struct CoreMLDecoder {
         let row = try MLMultiArray(
             shape: [1, 1, hidden].map { NSNumber(value: $0) }, dataType: .float16)
         let destination = row.dataPointer.bindMemory(to: UInt16.self, capacity: hidden)
-        for index in 0..<hidden { destination[index] = source[token * hidden + index] }
+        destination.update(
+            from: source.advanced(by: token * hidden), count: hidden)
         return row
-    }
-
-    /// Zero for a cache row that holds a token, the dead value for a row not reached yet.
-    ///
-    /// The trim appends at the end and drops from the front, so the rows holding tokens are the
-    /// last `valid` of the cache.
-    private func maskArray(valid: Int, length: Int) throws -> MLMultiArray {
-        let valid = min(max(valid, 0), length)
-        var values = [Float](repeating: Constant.maskedScore, count: length)
-        for index in (length - valid)..<length { values[index] = 0 }
-        return try MLMultiArray.fp16(values, shape: [1, 1, length])
     }
 
     /// The RoPE tables for one layer at `position`, shaped as the graph's inputs.
@@ -277,11 +315,16 @@ public struct CoreMLDecoder {
         return logits.floats()
     }
 
-    /// The first index holding the largest value, which is what MLX's argmax returns on a tie.
-    private static func argmax(_ values: [Float]) -> Int? {
-        guard var best = values.indices.first else { return nil }
-        for index in values.indices.dropFirst() where values[index] > values[best] {
-            best = index
+    /// The greedy token straight from the fp16 head output. Converting the whole vocabulary to
+    /// `[Float]` first costs more than the head itself on the real checkpoint.
+    private func headArgmax(_ hidden: MLMultiArray) throws -> Int {
+        var inputs = headWeights
+        inputs["h"] = hidden
+        let output = try head.predict(inputs)
+        guard let logits = output["logits"],
+            let best = MLMultiArrayArgmax.argmax(in: logits)
+        else {
+            throw PlamoError.missingModelFile("logits")
         }
         return best
     }
