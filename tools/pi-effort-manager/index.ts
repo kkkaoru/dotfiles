@@ -1,5 +1,6 @@
 // This TypeScript file is executed with Bun.
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { applyAwsRetryEnv } from "./src/aws-retry.ts";
 import { EffortController } from "./src/controller.ts";
 import { ProgressTextController } from "./src/progress.ts";
 import { STUCK_NOTE } from "./src/recovery-effort.ts";
@@ -151,6 +152,7 @@ function registerLifecycle(pi: ExtensionAPI, controllers: LifecycleControllers):
 }
 
 export default function effortManager(pi: ExtensionAPI): void {
+  applyAwsRetryEnv();
   const controller = new EffortController(pi);
   const progress = new ProgressTextController(controller.progressTextSettings());
   registerFlags(pi);
