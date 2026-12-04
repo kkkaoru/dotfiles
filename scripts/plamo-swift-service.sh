@@ -18,6 +18,9 @@ BIN="${HOME}/.local/share/plamo-swift/plamo-swift"
 MODEL="${HOME}/.local/share/plamo-translate/plamo-3-translate-0.8b-mlx-4bit"
 SOCKET="${HOME}/.local/share/plamo-swift/plamo.sock"
 PORT="${PLAMO_PORT:-18555}"
+# Core ML's prefill is ~30x slower than MLX on this model (34s vs 1.2s for a 615-token prompt),
+# which makes the mods' translations time out. MLX keeps the serving path fast.
+BACKEND="${PLAMO_BACKEND:-gpu}"
 
 ready() {
   curl -sf -m 2 "http://127.0.0.1:${PORT}/v1/models" >/dev/null 2>&1
@@ -70,6 +73,8 @@ install_agent() {
     <string>serve</string>
     <string>--model</string>
     <string>${MODEL}</string>
+    <string>--backend</string>
+    <string>${BACKEND}</string>
     <string>--port</string>
     <string>${PORT}</string>
     <string>--socket</string>

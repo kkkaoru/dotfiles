@@ -108,6 +108,9 @@ function transport(deps: ServerDeps): string | undefined {
 // Four hours before the idle exit: after a minute of idle the process drops to the lukewarm state.
 // At 60 MB, that costs far less than the spawn and reload the next request would pay.
 const SWIFT_IDLE_SECONDS = 14_400;
+// Core ML's prefill is ~30x slower than MLX on this model (34 s vs 1.2 s for a 615-token prompt).
+// A server this mod spawns must not take the binary's Core ML default.
+const SWIFT_BACKEND = "gpu";
 
 function swiftSpec(home: string, port: number, command: string): SpawnSpec {
   return {
@@ -116,6 +119,8 @@ function swiftSpec(home: string, port: number, command: string): SpawnSpec {
       "serve",
       "--model",
       joined(home, MLX_MODEL),
+      "--backend",
+      SWIFT_BACKEND,
       "--port",
       String(port),
       "--socket",

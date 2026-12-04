@@ -26,6 +26,8 @@ test("the Swift server is preferred when its binary exists", () => {
       "serve",
       "--model",
       "/Users/x/.local/share/plamo-translate/plamo-3-translate-0.8b-mlx-4bit",
+      "--backend",
+      "gpu",
       "--port",
       "18555",
       "--socket",
