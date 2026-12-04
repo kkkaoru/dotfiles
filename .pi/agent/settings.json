@@ -18,6 +18,10 @@
         "reserveTokens": 196608,
         "keepRecentTokens": 20000
       },
+      "amazon-bedrock/global.amazon.ergo-1.0": {
+        "reserveTokens": 786432,
+        "keepRecentTokens": 40000
+      },
       "strata/strata": {
         "reserveTokens": 12288,
         "keepRecentTokens": 8000
