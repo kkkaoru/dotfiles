@@ -79,7 +79,8 @@
     "./packages/executor-skills",
     "npm:@ogulcancelik/pi-herdr",
     "git:github.com/DietrichGebert/ponytail",
-    "npm:pi-chrome"
+    "npm:pi-chrome",
+    "../../dotfiles/tools/pi-dsh-lite"
   ],
   "extensionChangelogVersions": {
     "{\"source\":\"npm:pi-ollama-cloud\",\"scope\":\"user\"}": "0.13.1",
