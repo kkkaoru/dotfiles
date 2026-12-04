@@ -10,9 +10,9 @@ const POLL_MS = 5 * 60 * 1000;
 // pi's footer asks the gateway for its last-24-hours dollars every minute, so the same screen
 // would otherwise show two prices for one gateway; this row keeps up with it.
 const GATEWAY_POLL_MS = 60 * 1000;
-// Cost Explorer bills each request and daily costs settle after the UTC day ends, so the personal
-// AWS row asks only once an hour instead of joining either of the faster polls above.
-const AWS_POLL_MS = 60 * 60 * 1000;
+// Cost Explorer bills each request and daily costs settle after the UTC day ends, so the Bedrock
+// row asks only once an hour instead of joining either of the faster polls above.
+const BEDROCK_POLL_MS = 60 * 60 * 1000;
 const WARN_PERCENT = 80;
 const FULL_PERCENT = 100;
 const RESET_PERCENT = 95;
@@ -49,8 +49,9 @@ const COLAB_USAGE = '"${COLAB_CLI:-$HOME/.local/bin/colab}" --auth=adc usage';
 // The AI Gateway's own cost for today: the script keeps the account id encrypted and renews
 // wrangler's hourly token, so this is the number the dashboard and pi's footer show.
 const GATEWAY_COST = '"$HOME/ghq/github.com/kkkaoru/dotfiles/scripts/gateway-cost.sh" 2>/dev/null';
-// Personal AWS, from Cost Explorer's estimated daily total for the latest complete UTC day.
-const AWS_COST = '"$HOME/ghq/github.com/kkkaoru/dotfiles/scripts/aws-cost.sh" 2>/dev/null';
+// Amazon Bedrock, the service Ergo 1.0 is billed through, from Cost Explorer's estimated daily
+// total for the latest complete UTC day.
+const BEDROCK_COST = '"$HOME/ghq/github.com/kkkaoru/dotfiles/scripts/bedrock-cost.sh" 2>/dev/null';
 
 /** "5h", "7d", or null for 30d/missing length (Grok's CLI proxy). */
 const DAYS_PER_MONTH = 30;
@@ -195,8 +196,8 @@ export function parseGatewayCost(stdout) {
   return Number.isFinite(cost) ? [{ text: `$${cost.toFixed(1)}/24h` }] : null;
 }
 
-/** `scripts/aws-cost.sh` -> the personal account's latest complete UTC day in USD, or null when
- *  the script printed no number (no credentials, no Cost Explorer access, no answer). */
+/** `scripts/bedrock-cost.sh` -> Amazon Bedrock's latest complete UTC day in USD, or null when the
+ *  script printed no number (no credentials, no Cost Explorer access, no answer). */
 export function parseAwsCost(stdout) {
   const cost = Number.parseFloat(stdout);
   return Number.isFinite(cost) ? [{ text: `$${cost.toFixed(2)}/day` }] : null;
@@ -223,7 +224,7 @@ const PROVIDERS = [
     ["sh", ["-c", GATEWAY_COST]],
     parseGatewayCost,
   ],
-  ["mods/agent-limits/aws.svg", true, "aws", ["sh", ["-c", AWS_COST]], parseAwsCost],
+  ["mods/agent-limits/bedrock.svg", true, "bedrock", ["sh", ["-c", BEDROCK_COST]], parseAwsCost],
 ];
 
 export default class AgentLimits extends View {
@@ -234,15 +235,15 @@ export default class AgentLimits extends View {
     cx.timer.every(POLL_MS, (cx) => this.refresh(cx, "standard"));
     this.refresh(cx, "gateway");
     cx.timer.every(GATEWAY_POLL_MS, (cx) => this.refresh(cx, "gateway"));
-    this.refresh(cx, "aws");
-    cx.timer.every(AWS_POLL_MS, (cx) => this.refresh(cx, "aws"));
+    this.refresh(cx, "bedrock");
+    cx.timer.every(BEDROCK_POLL_MS, (cx) => this.refresh(cx, "bedrock"));
   }
 
   // Each provider on its own: one that fails or hangs leaves the others' readings. `only` names
   // one provider, or "standard" for every provider without a separate timer.
   refresh(cx, only) {
     for (const [, , provider, [command, args], parse] of PROVIDERS) {
-      const standard = only === "standard" && provider !== "gateway" && provider !== "aws";
+      const standard = only === "standard" && !["gateway", "bedrock"].includes(provider);
       if (provider !== only && !standard) {
         continue;
       }

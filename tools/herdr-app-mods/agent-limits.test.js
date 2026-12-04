@@ -91,8 +91,8 @@ const COLAB = "Current balance: 194.09 compute units\nUsage rate: 5.38/hr";
 
 // `scripts/gateway-cost.sh` prints the gateway's own dollars for today.
 const GATEWAY = "18.225484842588916\n";
-// `scripts/aws-cost.sh` prints the personal AWS account's dollars for the last complete UTC day.
-const AWS = "0.564899497\n";
+// `scripts/bedrock-cost.sh` prints Amazon Bedrock's dollars for the last complete UTC day.
+const BEDROCK = "2.1932\n";
 
 const ANSWERS = {
   claude: CLAUDE,
@@ -103,7 +103,7 @@ const ANSWERS = {
   antigravity: ANTIGRAVITY,
   colab: COLAB,
   gateway: GATEWAY,
-  aws: AWS,
+  bedrock: BEDROCK,
 };
 
 // Answers exec by the provider asked for; a cx whose spawned tasks and timer a test runs by hand.
@@ -113,7 +113,8 @@ function newLimits(answers) {
       return { code: 0, stdout: answers[args[2]], stderr: "" };
     }
     const scripted =
-      ["opencodego", "colab", "gateway", "aws"].find((name) => args[1].includes(name)) ?? "ollama";
+      ["opencodego", "colab", "gateway", "bedrock"].find((name) => args[1].includes(name)) ??
+      "ollama";
     return { code: 0, stdout: answers[scripted], stderr: "" };
   };
   host.theme = { dim: "#d", foreground: "#f", blocked: "#r", chrome: "#c", border: "#b" };
@@ -234,7 +235,7 @@ test("init asks each provider once, Ollama from its balance API and OpenCode Go 
     [
       "exec",
       "sh",
-      ["-c", '"$HOME/ghq/github.com/kkkaoru/dotfiles/scripts/aws-cost.sh" 2>/dev/null'],
+      ["-c", '"$HOME/ghq/github.com/kkkaoru/dotfiles/scripts/bedrock-cost.sh" 2>/dev/null'],
     ],
   ]);
   expect(cx.notify).toHaveBeenCalledTimes(9);
@@ -259,7 +260,7 @@ test("the gateway row keeps up with pi's footer, asking only itself every minute
   ]);
 });
 
-test("the personal AWS row asks only itself every hour", async () => {
+test("the Bedrock row asks only itself every hour", async () => {
   const { cx, tasks, timers } = newLimits(ANSWERS);
   await Promise.all(tasks);
   const before = host.calls.length;
@@ -269,7 +270,7 @@ test("the personal AWS row asks only itself every hour", async () => {
     [
       "exec",
       "sh",
-      ["-c", '"$HOME/ghq/github.com/kkkaoru/dotfiles/scripts/aws-cost.sh" 2>/dev/null'],
+      ["-c", '"$HOME/ghq/github.com/kkkaoru/dotfiles/scripts/bedrock-cost.sh" 2>/dev/null'],
     ],
   ]);
 });
@@ -285,7 +286,7 @@ test("render shows each provider's windows, a dash for one that failed or has no
     ["icons/antigravity.svg", "—"],
     ["mods/agent-limits/colab.svg", "—"],
     ["mods/agent-limits/cloudflare.svg", "—"],
-    ["mods/agent-limits/aws.svg", "—"],
+    ["mods/agent-limits/bedrock.svg", "—"],
   ]);
   await Promise.all(tasks);
   expect(drawn(view)).toStrictEqual([
@@ -297,7 +298,7 @@ test("render shows each provider's windows, a dash for one that failed or has no
     ["icons/antigravity.svg", "💧7d88%", "🤖7d40%", "🅰️7d60%"],
     ["mods/agent-limits/colab.svg", "194CU"],
     ["mods/agent-limits/cloudflare.svg", "$18.2/24h"],
-    ["mods/agent-limits/aws.svg", "$0.56/day"],
+    ["mods/agent-limits/bedrock.svg", "$2.2/day"],
   ]);
 });
 
@@ -377,7 +378,7 @@ test("the three cloud rows use their own brand icon", () => {
   expect(icons).toStrictEqual([
     ["svg", "mods/agent-limits/colab.svg"],
     ["svg", "mods/agent-limits/cloudflare.svg"],
-    ["svg", "mods/agent-limits/aws.svg"],
+    ["svg", "mods/agent-limits/bedrock.svg"],
   ]);
 });
 
@@ -387,9 +388,9 @@ test("parseGatewayCost reads the day's dollars, or is null when the script print
   expect(parseGatewayCost("")).toBe(null);
 });
 
-test("parseAwsCost reads the personal account's daily dollars, or is null when the script printed none", () => {
-  expect(parseAwsCost(AWS)).toStrictEqual([{ text: "$0.56/day" }]);
-  expect(parseAwsCost("0\n")).toStrictEqual([{ text: "$0.00/day" }]);
+test("parseAwsCost reads the day's dollars, or is null when the script printed none", () => {
+  expect(parseAwsCost(BEDROCK)).toStrictEqual([{ text: "$2.2/day" }]);
+  expect(parseAwsCost("0\n")).toStrictEqual([{ text: "$0.0/day" }]);
   expect(parseAwsCost("")).toBe(null);
 });
 
