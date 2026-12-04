@@ -38,5 +38,10 @@ end
 # pi-antigravity keeps only the last discovery endpoint's Recommended list, which drops
 # Gemini 4 Hydrogen. Pin the daily endpoint (its default) so the full CLI catalog is visible.
 set -gx ANTIGRAVITY_BASE_URL https://daily-cloudcode-pa.googleapis.com
+# A Bedrock 429 reached pi after the AWS SDK spent its 3 default attempts in under a second,
+# leaving pi to stall a full minute on its own backoff. Adaptive mode paces the client down and
+# keeps retrying, so a transient throttle never surfaces.
+set -gx AWS_RETRY_MODE adaptive
+set -gx AWS_MAX_ATTEMPTS 8
 __claudex_export_home_env SAKANA_AI_PRO_API_KEY
 __claudex_export_home_env EXA_API_KEY
