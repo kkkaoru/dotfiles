@@ -60,11 +60,11 @@ struct DecoderLayerGraphTests {
         // Collapsed, so the assertions do not depend on indentation.
         let flat = graph.render().split(whereSeparator: \.isWhitespace).joined(separator: " ")
 
-        // q is [1, 16, 1, 128] and `keepDims` averages the last axis only, so the mean is
-        // [1, 16, 1, 1]. Declaring it as [1, 1] made BNNS write outside its own buffer, and the
+        // q is [16, 1, 128] and `keepDims` averages the last axis only, so the mean is
+        // [16, 1, 1]. Declaring it as [1, 1] made BNNS write outside its own buffer, and the
         // process died with SIGBUS in BNNSGraphContextExecute_v2.
-        #expect(flat.contains("\"q_norm_mean\" type { tensorType { dataType: FLOAT16 rank: 4"))
-        #expect(flat.contains("\"k_norm_mean\" type { tensorType { dataType: FLOAT16 rank: 4"))
+        #expect(flat.contains("\"q_norm_mean\" type { tensorType { dataType: FLOAT16 rank: 3"))
+        #expect(flat.contains("\"k_norm_mean\" type { tensorType { dataType: FLOAT16 rank: 3"))
         // The residual norm's input is flat, [1, 1536], so its mean keeps two axes.
         #expect(flat.contains("\"pre_mixer_mean\" type { tensorType { dataType: FLOAT16 rank: 2"))
     }

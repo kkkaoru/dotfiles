@@ -7,8 +7,8 @@ import MLX
 /// The 89-op layer model is compiled once and serves every layer: its weights are model inputs, so
 /// Swift binds each layer's tensors and carries the trimmed caches from block to block. That keeps
 /// the plan small enough to run (a 1400-op plan tripped a composition-dependent BNNS fault) while
-/// still executing every operation of the decoder inside Core ML — the two ends included, since the
-/// embedding is a row copy and the final norm plus lm_head is a second small model.
+/// still executing every operation of the decoder inside Core ML — the two ends included, since
+/// the embedding is a row copy and the final norm plus lm_head is a second small model.
 public struct CoreMLDecoder {
     /// Which representation the decoder compiles. Resident weights are the default; input weights
     /// remain available for A/B checks and for a future fallback if a Core ML toolchain rejects
@@ -19,15 +19,15 @@ public struct CoreMLDecoder {
     }
 
     /// The constants every block binds: a single `-1`, the query scale, and the mask's dead value.
-    private enum Constant {
-        static let negOne = "neg_one"
-        static let scale = "attn_scale"
-        static let mask = "mask"
+    internal enum Constant {
+        internal static let negOne = "neg_one"
+        internal static let scale = "attn_scale"
+        internal static let mask = "mask"
         /// Large enough that a softmax weight over a dead row underflows to zero in fp16.
-        static let maskedScore: Float = -30_000
+        internal static let maskedScore: Float = -30_000
     }
 
-    private let config: PlamoConfig
+    internal let config: PlamoConfig
     /// One runtime per layer. Weight-input mode shares two compiled graphs; resident mode gives
     /// each layer its own compiled graph because its weights are baked into that graph.
     private let layers: [ProgramRuntime]
@@ -36,11 +36,13 @@ public struct CoreMLDecoder {
     private let layerWeights: [[String: MLMultiArray]]
     /// Weight-input mode binds the final norm and lm_head. Resident mode leaves this empty.
     private let headWeights: [String: MLMultiArray]
-    private let embedding: MLMultiArray
+    internal let embedding: MLMultiArray
     private let rotary: [Rotary]
     /// Cache capacity per layer: the sliding window on sliding layers, the context on full ones.
     public let cacheLengths: [Int]
     private let uniqueCacheLengths: [Int]
+    /// Cache rows per layer: the window plus the rows a chunk evicts before it appends.
+    internal let slots: [Int]
     private let emptyKeys: [MLMultiArray]
     private let emptyValues: [MLMultiArray]
     private let negOne: MLMultiArray
@@ -53,6 +55,18 @@ public struct CoreMLDecoder {
     private var maskValid: [Int: Int]
     /// How many tokens this decoder has consumed, which is what the mask is derived from.
     private var seen = 0
+
+    /// Tokens one prefill prediction carries. `PLAMO_COREML_CHUNK` overrides it for benchmarks.
+    /// Measured on the 0.8b checkpoint: 500 tokens take 1468 ms at 32, 1204 ms at 64 and 712 ms at
+    /// 128, and 128 still fits the caches and masks in memory.
+    public static let defaultChunk = 128
+    private let chunkSteps: Int
+    /// The same layer graphs at `chunkSteps` tokens per prediction, so a prefill pays the graph's
+    /// fixed per-prediction cost once per chunk instead of once per token.
+    private let chunkLayers: [ProgramRuntime]
+    /// Weight-input mode binds the chunk graphs' weights per prediction. Resident mode leaves
+    /// this empty, because those weights are compiled into the model.
+    private let chunkWeights: [[String: MLMultiArray]]
 
     /// Loads the checkpoint and compiles the models. `cache` holds the compiled artifacts.
     ///
@@ -96,18 +110,33 @@ public struct CoreMLDecoder {
 
         let loader = DecoderLoader(
             config: config, arrays: arrays, compiler: compiler, computeUnits: computeUnits)
-        let programs: DecoderPrograms
-        switch weightStorage {
-        case .resident:
-            programs = try loader.resident(lengths: lengths)
-        case .inputs:
-            programs = try loader.inputs(
-                lengths: lengths, slidingLength: slidingLength, fullLength: fullLength)
-        }
+        // A chunk must leave room in the cache it trims, and a test's short context must not make
+        // the chunk longer than the window it slides over.
+        let requested = ProcessInfo.processInfo.environment["PLAMO_COREML_CHUNK"].flatMap(Int.init)
+        let chunkSteps = min(
+            max(requested ?? Self.defaultChunk, 1), max((lengths.min() ?? 1) - 1, 1))
+        // A chunk evicts `chunkSteps` rows before it appends, so the cache keeps that many rows
+        // fewer than the window plus one: the decode graphs share the layout.
+        let slots = lengths.map { $0 + chunkSteps - 1 }
+        // The chunk graphs return a zero `y` on the Neural Engine — their cache outputs stay
+        // correct, so the ANE lowering drops the sequence path silently rather than failing. They
+        // run on CPU and GPU instead, which agree with each other and with the per-token graphs.
+        // Decode keeps `computeUnits`, because those graphs are correct on the ANE.
+        let chunkLoader = DecoderLoader(
+            config: config, arrays: arrays, compiler: compiler, computeUnits: .cpuAndGPU)
+        let sets = try Self.programSets(
+            weightStorage: weightStorage, loader: loader, chunkLoader: chunkLoader,
+            lengths: lengths, chunkSteps: chunkSteps)
+        let programs = sets.decode
+        let chunkPrograms = sets.chunk
 
         self.config = config
         self.cacheLengths = lengths
         self.uniqueCacheLengths = Array(Set(lengths))
+        self.slots = slots
+        self.chunkSteps = chunkSteps
+        self.chunkLayers = chunkPrograms.layers
+        self.chunkWeights = chunkPrograms.layerWeights
         self.layers = programs.layers
         self.layerWeights = programs.layerWeights
         self.head = programs.head
@@ -120,19 +149,13 @@ public struct CoreMLDecoder {
         }
         self.negOne = try MLMultiArray.fp16([-1], shape: [1])
         self.scale = try MLMultiArray.fp16([1 / Float(config.headDim).squareRoot()], shape: [1])
-        let caches = try Self.emptyCaches(lengths: lengths, config: config)
+        let caches = try Self.emptyCaches(slots: slots, config: config)
         self.emptyKeys = caches.keys
         self.emptyValues = caches.values
         self.keys = caches.keys
         self.values = caches.values
-        var masks = [Int: MLMultiArray]()
-        var maskValid = [Int: Int]()
-        for length in Set(lengths) {
-            masks[length] = try MLMultiArray.fp16(
-                [Float](repeating: Constant.maskedScore, count: length),
-                shape: [1, 1, length])
-            maskValid[length] = 0
-        }
+        let (masks, maskValid) = try Self.emptyMasks(
+            lengths: lengths, chunkSteps: chunkSteps, config: config)
         self.masks = masks
         self.maskValid = maskValid
     }
@@ -141,9 +164,14 @@ public struct CoreMLDecoder {
     public mutating func reset() {
         keys = emptyKeys
         values = emptyValues
+        let groupSize = max(config.numAttentionHeads / max(config.numKeyValueHeads, 1), 1)
         for (length, mask) in masks {
-            let pointer = mask.dataPointer.bindMemory(to: Float16.self, capacity: length)
-            for index in 0..<length { pointer[index] = Float16(Constant.maskedScore) }
+            let rows = length + chunkSteps - 1
+            let pointer = mask.dataPointer.bindMemory(
+                to: Float16.self, capacity: groupSize * rows)
+            for index in 0..<(groupSize * rows) {
+                pointer[index] = Float16(Constant.maskedScore)
+            }
             maskValid[length] = 0
         }
         seen = 0
@@ -160,12 +188,18 @@ public struct CoreMLDecoder {
         _ token: Int, onLayer: ((Int, MLMultiArray) -> Void)? = nil
     ) throws -> MLMultiArray {
         var hidden = try embeddingRow(token)
+        let groupSize = max(config.numAttentionHeads / max(config.numKeyValueHeads, 1), 1)
         for length in uniqueCacheLengths {
-            let valid = min(seen + 1, length)
+            let rows = length + chunkSteps - 1
+            let valid = min(seen + 1, rows, length)
             let previous = maskValid[length] ?? 0
             if valid > previous, let mask = masks[length] {
-                let pointer = mask.dataPointer.bindMemory(to: Float16.self, capacity: length)
-                for index in (length - valid)..<(length - previous) { pointer[index] = 0 }
+                let pointer = mask.dataPointer.bindMemory(
+                    to: Float16.self, capacity: groupSize * rows)
+                for group in 0..<groupSize {
+                    let base = group * rows
+                    for index in (rows - valid)..<(rows - previous) { pointer[base + index] = 0 }
+                }
                 maskValid[length] = valid
             }
         }
@@ -178,7 +212,7 @@ public struct CoreMLDecoder {
                 if let cached = fullTables {
                     tables = cached
                 } else {
-                    let made = try ropeTable(layer: index, position: seen)
+                    let made = try ropeTable(layer: index, positions: [seen], pad: 0)
                     fullTables = made
                     tables = made
                 }
@@ -186,7 +220,7 @@ public struct CoreMLDecoder {
                 if let cached = slidingTables {
                     tables = cached
                 } else {
-                    let made = try ropeTable(layer: index, position: seen)
+                    let made = try ropeTable(layer: index, positions: [seen], pad: 0)
                     slidingTables = made
                     tables = made
                 }
@@ -221,25 +255,122 @@ public struct CoreMLDecoder {
     /// Prefills `prompt` and returns the greedy token after its last token. This is the generation
     /// path: it avoids materializing 107,520 logits as a Swift `[Float]` just to take the argmax.
     internal mutating func prefillToken(_ prompt: [Int32]) throws -> Int {
-        reset()
-        guard let last = prompt.last else {
-            throw PlamoError.invalidRequest(reason: "empty token list")
-        }
-        for token in prompt.dropLast() { _ = try consume(Int(token)) }
-        return try headArgmax(consume(Int(last)))
+        try headArgmax(prefillHidden(prompt))
     }
 
     /// Prefills `prompt` and returns the logits after its last token. Only the last token pays for
     /// the vocabulary projection, which is the expensive part of a step.
+    ///
+    /// The prompt runs through the chunk graphs, `chunkSteps` tokens per prediction. The first
+    /// chunk takes the remainder of the division, so every later chunk is full and a prompt costs
+    /// `ceil(count / chunkSteps)` predictions rather than one per token.
     public mutating func prefill(_ prompt: [Int32]) throws -> [Float] {
-        reset()
-        guard let last = prompt.last else {
-            throw PlamoError.invalidRequest(reason: "empty token list")
-        }
-        for token in prompt.dropLast() { _ = try consume(Int(token)) }
-        return try logits(forToken: Int(last))
+        try headLogits(prefillHidden(prompt))
     }
 
+    /// Runs the prompt through the chunk graphs and returns the last token's hidden state.
+    private mutating func prefillHidden(_ prompt: [Int32]) throws -> MLMultiArray {
+        reset()
+        guard !prompt.isEmpty else {
+            throw PlamoError.invalidRequest(reason: "empty token list")
+        }
+        let ids = prompt.map(Int.init)
+        var index = ids.count % chunkSteps
+        var hidden: MLMultiArray?
+        if index > 0 { hidden = try chunkPass(Array(ids[0..<index])) }
+        while index < ids.count {
+            let end = min(index + chunkSteps, ids.count)
+            hidden = try chunkPass(Array(ids[index..<end]))
+            index = end
+        }
+        guard let last = hidden else {
+            throw PlamoError.invalidRequest(reason: "empty token list")
+        }
+        return last
+    }
+
+    /// Runs `tokens` as one prediction and returns the last row's hidden state.
+    ///
+    /// The graph always carries `chunkSteps` rows, so a short chunk is padded in front. The pad
+    /// rows take position 0 and sit before the sequence's own first token, which is exactly the
+    /// dead region the mask already drops, so they change no real token's attention.
+    private mutating func chunkPass(_ tokens: [Int]) throws -> MLMultiArray {
+        let steps = chunkSteps
+        let pad = steps - tokens.count
+        let end = seen + tokens.count - 1
+        let positions = (0..<steps).map { max(seen + $0 - pad, 0) }
+        var hidden = try embeddingChunk(tokens, pad: pad, steps: steps)
+        var masks = [Int: MLMultiArray]()
+        for length in Set(cacheLengths) {
+            masks[length] = try maskArray(
+                end: end, queries: positions, slots: length + chunkSteps - 1, window: length)
+        }
+        let tables = try (0..<chunkLayers.count).map { index in
+            try ropeTable(layer: index, positions: Array(seen..<(seen + tokens.count)), pad: pad)
+        }
+        for index in 0..<chunkLayers.count {
+            var inputs = chunkWeights[index]
+            inputs["x"] = hidden
+            inputs["cos"] = tables[index].0
+            inputs["sin"] = tables[index].1
+            inputs[Constant.negOne] = negOne
+            inputs[Constant.scale] = scale
+            inputs[Constant.mask] = masks[cacheLengths[index]]
+            inputs["k_cache"] = keys[index]
+            inputs["v_cache"] = values[index]
+            let output = try chunkLayers[index].predict(inputs)
+            guard let y = output["y"], let keptKeys = output["keys_trimmed"],
+                let keptValues = output["values_trimmed"]
+            else { throw PlamoError.missingModelFile("decoder layer outputs") }
+            hidden = y
+            keys[index] = keptKeys
+            values[index] = keptValues
+        }
+        seen += tokens.count
+        return try lastRow(hidden, steps: steps)
+    }
+
+    /// The RoPE tables for `positions`, shaped as the graph's `[1, steps, headDim]` inputs, with
+    /// the padding rows in front repeating the first position.
+    private func ropeTable(
+        layer index: Int, positions: [Int], pad: Int
+    ) throws -> (MLMultiArray, MLMultiArray) {
+        let (cos, sin) = try rotary[index].cosSin(positions: positions)
+        let steps = positions.count + pad
+        return (
+            try Self.paddedTable(cos, pad: pad, steps: steps, headDim: config.headDim),
+            try Self.paddedTable(sin, pad: pad, steps: steps, headDim: config.headDim)
+        )
+    }
+
+    /// The final norm and lm_head, which turn the last block's hidden state into logits.
+    private func headLogits(_ hidden: MLMultiArray) throws -> [Float] {
+        var inputs = headWeights
+        inputs["h"] = hidden
+        let output = try head.predict(inputs)
+        guard let logits = output["logits"] else {
+            throw PlamoError.missingModelFile("logits")
+        }
+        return logits.floats()
+    }
+
+    /// The greedy token straight from the fp16 head output. Converting the whole vocabulary to
+    /// `[Float]` first costs more than the head itself on the real checkpoint.
+    private func headArgmax(_ hidden: MLMultiArray) throws -> Int {
+        var inputs = headWeights
+        inputs["h"] = hidden
+        let output = try head.predict(inputs)
+        guard let logits = output["logits"],
+            let best = MLMultiArrayArgmax.argmax(in: logits)
+        else {
+            throw PlamoError.missingModelFile("logits")
+        }
+        return best
+    }
+
+}
+
+extension CoreMLDecoder {
     /// Greedy decode, matching `PlamoModel.generate`: stop ids are not included in the result.
     public mutating func generate(
         prompt: [Int32], maxTokens: Int, stopIDs: Set<Int32>
@@ -295,191 +426,5 @@ public struct CoreMLDecoder {
         destination.update(
             from: source.advanced(by: token * hidden), count: hidden)
         return row
-    }
-
-    /// The RoPE tables for one layer at `position`, shaped as the graph's inputs.
-    private func ropeTable(layer index: Int, position: Int) throws -> (MLMultiArray, MLMultiArray) {
-        let (cos, sin) = try rotary[index].cosSin(positions: [position])
-        let shape = [1, 1, 1, config.headDim]
-        return (try Self.half(cos, shape: shape), try Self.half(sin, shape: shape))
-    }
-
-    /// The final norm and lm_head, which turn the last block's hidden state into logits.
-    private func headLogits(_ hidden: MLMultiArray) throws -> [Float] {
-        var inputs = headWeights
-        inputs["h"] = hidden
-        let output = try head.predict(inputs)
-        guard let logits = output["logits"] else {
-            throw PlamoError.missingModelFile("logits")
-        }
-        return logits.floats()
-    }
-
-    /// The greedy token straight from the fp16 head output. Converting the whole vocabulary to
-    /// `[Float]` first costs more than the head itself on the real checkpoint.
-    private func headArgmax(_ hidden: MLMultiArray) throws -> Int {
-        var inputs = headWeights
-        inputs["h"] = hidden
-        let output = try head.predict(inputs)
-        guard let logits = output["logits"],
-            let best = MLMultiArrayArgmax.argmax(in: logits)
-        else {
-            throw PlamoError.missingModelFile("logits")
-        }
-        return best
-    }
-}
-
-extension CoreMLDecoder {
-    /// The layer program's text, which is the same for every layer: only the weight names differ.
-    internal static func layerText(
-        config: PlamoConfig, index: Int, cacheLength: Int
-    ) throws -> String {
-        DecoderLayerGraph(
-            config: config, weights: .init(prefix: "model", layer: index), cacheLength: cacheLength
-        ).render()
-    }
-
-    /// The tensors one layer binds, keyed by the graph's input name.
-    internal static func bindLayer(
-        config: PlamoConfig, index: Int, cacheLength: Int, arrays: [String: MLXArray]
-    ) throws -> [String: MLMultiArray] {
-        let graph = DecoderLayerGraph(
-            config: config, weights: .init(prefix: "model", layer: index), cacheLength: cacheLength)
-        var bound: [String: MLMultiArray] = [:]
-        for weight in graph.weightInputs {
-            bound[weight.input] = try tensor(
-                weight.checkpoint, shape: weight.shape, arrays: arrays, offset: weight.offset)
-        }
-        return bound
-    }
-
-    /// Zero-filled key and value caches, one pair per layer.
-    private static func emptyCaches(
-        lengths: [Int], config: PlamoConfig
-    ) throws -> (keys: [MLMultiArray], values: [MLMultiArray]) {
-        var keys = [MLMultiArray]()
-        var values = [MLMultiArray]()
-        for length in lengths {
-            let shape = [1, config.numKeyValueHeads, length, config.headDim]
-            let zero = try MLMultiArray.fp16(
-                [Float](repeating: 0, count: length * config.numKeyValueHeads * config.headDim),
-                shape: shape)
-            keys.append(zero)
-            values.append(zero)
-        }
-        return (keys, values)
-    }
-
-    /// One checkpoint tensor as the graph declares it: dequantized, offset and in fp16.
-    ///
-    /// The weight keeps the checkpoint's own `[out, in]` order; the graph transposes it inside the
-    /// matmul. Transposing here meant reading a `swappedAxes` view, which made MLX gather every
-    /// element: 11.1 s per weight against 0.032 s for the same bytes untransposed.
-    internal static func tensor(
-        _ checkpoint: String, shape: [Int], arrays: [String: MLXArray], offset: Float = 0
-    ) throws -> MLMultiArray {
-        let bytes = try tensorData(checkpoint, shape: shape, arrays: arrays, offset: offset)
-        let result = try MLMultiArray(
-            shape: shape.map { NSNumber(value: $0) }, dataType: .float16)
-        bytes.withUnsafeBytes { source in
-            guard let address = source.baseAddress else { return }
-            result.dataPointer.copyMemory(from: address, byteCount: bytes.count)
-        }
-        return result
-    }
-
-    /// One checkpoint tensor's fp16 bytes, for a resident blob instead of a prediction input.
-    internal static func tensorData(
-        _ checkpoint: String, shape: [Int], arrays: [String: MLXArray], offset: Float = 0
-    ) throws -> Data {
-        guard let packed = arrays[checkpoint] else {
-            throw PlamoError.missingModelFile(checkpoint)
-        }
-        var value = packed
-        let base =
-            checkpoint.hasSuffix(".weight")
-            ? String(checkpoint.dropLast(".weight".count)) : checkpoint
-        if let scales = arrays[base + ".scales"], let biases = arrays[base + ".biases"] {
-            value = dequantized(packed, scales: scales, biases: biases, groupSize: 64, bits: 4)
-        }
-        // A norm weight is stored as `actual - offset`; the graph needs the actual value.
-        if offset != 0 { value = add(value, offset) }
-        let bytes = value.asType(.float16).asData(access: .copy).data
-        guard bytes.count == shape.reduce(1, *) * MemoryLayout<UInt16>.size else {
-            throw PlamoError.invalidConfig(field: "tensor shape")
-        }
-        return bytes
-    }
-
-    /// An MLX tensor as an fp16 `MLMultiArray`, copied as raw bytes.
-    ///
-    /// Going through `asArray` and back took minutes for the whole checkpoint: it materializes a
-    /// Swift `[Float]` of every element. The bytes are already fp16, so they are copied directly.
-    internal static func half(_ value: MLXArray, shape: [Int]) throws -> MLMultiArray {
-        let half = value.asType(.float16)
-        let result = try MLMultiArray(
-            shape: shape.map { NSNumber(value: $0) }, dataType: .float16)
-        let bytes = half.asData(access: .copy).data
-        guard bytes.count == shape.reduce(1, *) * MemoryLayout<UInt16>.size else {
-            throw PlamoError.invalidConfig(field: "tensor shape")
-        }
-        bytes.withUnsafeBytes { source in
-            guard let address = source.baseAddress else { return }
-            result.dataPointer.copyMemory(from: address, byteCount: bytes.count)
-        }
-        return result
-    }
-
-    /// The RoPE parameters a layer uses: sliding layers take the sliding table.
-    internal static func ropeParameters(
-        config: PlamoConfig, index: Int
-    ) throws -> PlamoRopeParameters {
-        let sliding = !(index + 1).isMultiple(of: max(config.slidingWindowPattern, 1))
-        guard
-            let parameters = config.ropeParameters[sliding ? "sliding_attention" : "full_attention"]
-        else { throw PlamoError.invalidConfig(field: "rope_parameters") }
-        return parameters
-    }
-
-    /// The final RMSNorm and the lm_head matmul as one small program.
-    internal static func headProgram(
-        config: PlamoConfig, weightOffsets: [String: UInt64]? = nil
-    ) -> MILText {
-        var program = MILText()
-        let hidden = config.hiddenSize
-        let vocab = config.vocabSize
-        let h = MILText.Tensor("h", [1, 1, hidden])
-        let weight = MILText.Tensor("w_final_norm", [hidden])
-        let lmHead = MILText.Tensor("w_lm_head", [vocab, hidden])
-        program.addInput(h)
-        for tensor in [weight, lmHead] {
-            if let offset = weightOffsets?[tensor.name] {
-                program.constant(
-                    tensor, fileName: "@model_path/weights/weight.bin", offset: offset)
-            } else {
-                program.addInput(tensor)
-            }
-        }
-
-        // The decoder's last layer yields [1, 1, hidden]; the norm and lm_head work on one row.
-        let flat = MILText.Tensor("h_flat", [1, hidden])
-        program.reshape(h.name, into: flat, shape: [1, hidden])
-        let squares = MILText.Tensor("h_squares", [1, hidden])
-        program.multiply(flat.name, flat.name, into: squares)
-        let mean = MILText.Tensor("h_mean", [1, 1])
-        program.reduceMean(squares.name, into: mean, axes: [-1], keepDims: true)
-        let inverse = MILText.Tensor("h_inverse", [1, 1])
-        program.rsqrt(mean.name, into: inverse, epsilon: Double(config.rmsNormEps))
-        let scaled = MILText.Tensor("h_scaled", [1, hidden])
-        program.multiply(flat.name, inverse.name, into: scaled)
-        let shaped = MILText.Tensor("w_final_norm_shaped", [1, hidden])
-        program.reshape(weight.name, into: shaped, shape: [1, hidden])
-        let normed = MILText.Tensor("normed", [1, hidden])
-        program.multiply(scaled.name, shaped.name, into: normed)
-        let logits = MILText.Tensor("logits", [1, vocab])
-        program.matmul(normed.name, lmHead.name, into: logits, transposeY: true)
-        program.setOutputs([logits])
-        return program
     }
 }

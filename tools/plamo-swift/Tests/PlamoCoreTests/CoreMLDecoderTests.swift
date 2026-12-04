@@ -144,14 +144,15 @@ struct CoreMLDecoderTests {
         inputs["x"] = try MLMultiArray.fp16(
             (0..<hidden).map { Float($0 % 7) / 10 }, shape: [1, 1, hidden])
         inputs["cos"] = try MLMultiArray.fp16(
-            [Float](repeating: 1, count: dim), shape: [1, 1, 1, dim])
+            [Float](repeating: 1, count: dim), shape: [1, 1, dim])
         inputs["sin"] = try MLMultiArray.fp16(
-            [Float](repeating: 0, count: dim), shape: [1, 1, 1, dim])
+            [Float](repeating: 0, count: dim), shape: [1, 1, dim])
         inputs["neg_one"] = try MLMultiArray.fp16([-1], shape: [1])
         inputs["attn_scale"] = try MLMultiArray.fp16(
             [1 / Float(dim).squareRoot()], shape: [1])
+        let group = max(config.numAttentionHeads / max(heads, 1), 1)
         inputs["mask"] = try MLMultiArray.fp16(
-            [Float](repeating: 0, count: 3), shape: [1, 1, 3])
+            [Float](repeating: 0, count: group * 3), shape: [1, group, 3])
         inputs["k_cache"] = try MLMultiArray.fp16(
             (0..<(heads * 3 * dim)).map { Float($0 % 11) / 20 },
             shape: [1, heads, 3, dim])
@@ -237,6 +238,34 @@ struct CoreMLDecoderTests {
             ids.append(mlxNext)
             mlxLogits = try model.logits(token: MLXArray([mlxNext]))
         }
+    }
+
+    @Test("a chunked prefill lands on the same logits as one token at a time")
+    func chunkedPrefillMatchesPerToken() throws {
+        let (directory, _) = try Self.tiny()
+        // Nine tokens over a two-token chunk: a short first chunk, four full ones after it.
+        let prompt = (0..<9).map { Int32(3 + $0 % 7) }
+
+        var chunked = try CoreMLDecoder(directory: directory)
+        let batched = try chunked.prefill(prompt)
+
+        var stepwise = try CoreMLDecoder(directory: directory)
+        var single = [Float]()
+        for token in prompt { single = try stepwise.logits(forToken: Int(token)) }
+
+        #expect(batched.count == single.count)
+        let worst = try #require(
+            batched.indices.max { abs(batched[$0] - single[$0]) < abs(batched[$1] - single[$1]) })
+        let gap = Array(single.sorted().suffix(2))
+        note(
+            "prefill worst \(abs(batched[worst] - single[worst])) at \(worst); "
+                + "top-two gap \(abs(gap[1] - gap[0]))")
+        // Batched and one-at-a-time arithmetic round differently in fp16; the tiny random model
+        // amplifies that through its layers. The argmax is the assertion that matters.
+        #expect(abs(batched[worst] - single[worst]) < 0.03)
+        let batchedTop = batched.indices.max { batched[$0] < batched[$1] }
+        let singleTop = single.indices.max { single[$0] < single[$1] }
+        #expect(batchedTop == singleTop)
     }
 
     @Test("full-attention layers get the declared context while sliding layers keep the window")

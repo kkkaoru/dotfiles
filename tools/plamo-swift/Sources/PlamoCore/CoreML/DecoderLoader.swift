@@ -18,9 +18,10 @@ internal struct DecoderLoader {
     internal let computeUnits: MLComputeUnits
 
     /// One compiled artifact per layer, with that layer's weights baked in as constants.
-    internal func resident(lengths: [Int]) throws -> DecoderPrograms {
+    internal func resident(lengths: [Int], slots: [Int], steps: Int = 1) throws -> DecoderPrograms {
         let layers = try (0..<config.numHiddenLayers).map { index in
-            try residentLayer(index: index, cacheLength: lengths[index])
+            try residentLayer(
+                index: index, cacheLength: lengths[index], slots: slots[index], steps: steps)
         }
         return DecoderPrograms(
             layers: layers,
@@ -31,18 +32,21 @@ internal struct DecoderLoader {
 
     /// Two shared layer artifacts and one head artifact, with every weight bound per prediction.
     internal func inputs(
-        lengths: [Int], slidingLength: Int, fullLength: Int
+        lengths: [Int], slidingLength: Int, slidingSlots: Int, fullLength: Int, fullSlots: Int,
+        steps: Int = 1
     ) throws -> DecoderPrograms {
+        let suffix = steps > 1 ? "-chunk" : ""
         let layerText = try CoreMLDecoder.layerText(
-            config: config, index: 0, cacheLength: slidingLength)
+            config: config, index: 0, cacheLength: slidingLength, slots: slidingSlots, steps: steps)
         let layer = try ProgramRuntime(
-            url: compiler.compile(layerText, name: "decoder-layer"), computeUnits: computeUnits)
+            url: compiler.compile(layerText, name: "decoder-layer\(suffix)"),
+            computeUnits: computeUnits)
         let fullLayer: ProgramRuntime?
         if fullLength != slidingLength {
             let text = try CoreMLDecoder.layerText(
-                config: config, index: 0, cacheLength: fullLength)
+                config: config, index: 0, cacheLength: fullLength, slots: fullSlots, steps: steps)
             fullLayer = try ProgramRuntime(
-                url: compiler.compile(text, name: "decoder-layer-full"),
+                url: compiler.compile(text, name: "decoder-layer-full\(suffix)"),
                 computeUnits: computeUnits)
         } else {
             fullLayer = nil
@@ -69,10 +73,12 @@ internal struct DecoderLoader {
             layers: layers, layerWeights: layerWeights, head: head, headWeights: headWeights)
     }
 
-    private func residentLayer(index: Int, cacheLength: Int) throws -> ProgramRuntime {
+    private func residentLayer(
+        index: Int, cacheLength: Int, slots: Int, steps: Int
+    ) throws -> ProgramRuntime {
         let graph = DecoderLayerGraph(
             config: config, weights: .init(prefix: "model", layer: index),
-            cacheLength: cacheLength)
+            cacheLength: cacheLength, slots: slots, steps: steps)
         var entries: [MILBlob.Entry] = []
         for weight in graph.weightInputs {
             let data = try CoreMLDecoder.tensorData(
@@ -85,8 +91,9 @@ internal struct DecoderLoader {
             offsets[weight.input] = offset
         }
         let text = graph.renderResident(weightOffsets: offsets)
+        let suffix = steps > 1 ? "-chunk\(steps)" : ""
         let url = try compiler.compile(
-            text, name: "decoder-layer-resident-\(index)", weightBlob: blob.data)
+            text, name: "decoder-layer-resident-\(index)\(suffix)", weightBlob: blob.data)
         return try ProgramRuntime(url: url, computeUnits: computeUnits)
     }
 
