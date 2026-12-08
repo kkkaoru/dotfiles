@@ -19,6 +19,7 @@ const row = (prompt: number, cached: number, part: string | null = null): Row =>
   model: "m",
   part,
   prompt,
+  wrote: 0,
 });
 
 test("the hit rate is the cached share of every prompt in the session", () => {
@@ -82,6 +83,6 @@ test("a stored ledger is read back, and anything unreadable is empty", () => {
   const stored = JSON.stringify({
     rows: [{ at: 1 }, { at: 1, cached: 1, model: "m", part: "x", prompt: 1 }],
   });
-  const expected: Row = { at: 1, cached: 1, model: "m", part: "x", prompt: 1 };
+  const expected: Row = { at: 1, cached: 1, model: "m", part: "x", prompt: 1, wrote: 0 };
   expect(parseLedger(stored)).toStrictEqual({ rows: [expected] });
 });

@@ -9,7 +9,7 @@ import promptCacheExtension from "./index.ts";
 
 interface Harness {
   readonly notify: ReturnType<typeof vi.fn>;
-  readonly run: (name: string, event: unknown) => Promise<void>;
+  readonly run: (name: string, event: unknown) => Promise<unknown>;
   readonly setStatus: ReturnType<typeof vi.fn>;
   readonly command: (args: string) => Promise<void>;
 }
@@ -23,10 +23,16 @@ afterEach(async () => {
 });
 
 async function start(file?: string): Promise<Harness> {
-  const handlers = new Map<string, (event: unknown, context: ExtensionContext) => Promise<void>>();
+  const handlers = new Map<
+    string,
+    (event: unknown, context: ExtensionContext) => Promise<unknown>
+  >();
   let command: ((args: string, context: ExtensionContext) => Promise<void>) | undefined;
   promptCacheExtension({
-    on: (name: string, handler: (event: unknown, context: ExtensionContext) => Promise<void>) => {
+    on: (
+      name: string,
+      handler: (event: unknown, context: ExtensionContext) => Promise<unknown>,
+    ) => {
       handlers.set(name, handler);
     },
     registerCommand: (_name: string, definition: { handler: typeof command }) => {
@@ -40,9 +46,8 @@ async function start(file?: string): Promise<Harness> {
     sessionManager: { getSessionFile: () => file },
     ui: { notify, setStatus },
   } as unknown as ExtensionContext;
-  const run = async (name: string, event: unknown): Promise<void> => {
-    await handlers.get(name)?.(event, context);
-  };
+  const run = async (name: string, event: unknown): Promise<unknown> =>
+    handlers.get(name)?.(event, context);
   await run("session_start", {});
   return {
     command: async (args) => {
@@ -58,8 +63,8 @@ const request = (messages: readonly unknown[]): { payload: unknown } => ({
   payload: { messages, tools: [{ name: "bash" }] },
 });
 
-const answer = (input: number, cacheRead: number): unknown => ({
-  message: { model: "m", role: "assistant", usage: { cacheRead, input } },
+const answer = (input: number, cacheRead: number, cacheWrite = 0): unknown => ({
+  message: { model: "m", role: "assistant", usage: { cacheRead, cacheWrite, input } },
 });
 
 test("the footer shows the hit rate of the requests the provider answered", async () => {
@@ -215,4 +220,59 @@ test("a ledger another pi holds is kept in memory instead of failing every reque
   expect(box.notify).toHaveBeenCalledTimes(1);
   await box.run("session_shutdown", {});
   await release();
+});
+
+/** A request the way pi sends it: a static system breakpoint and one on the latest message. */
+const marked = (last: string): { payload: unknown } => ({
+  payload: {
+    messages: [{ content: [{ cachePoint: { type: "default" } }, { text: last }], role: "user" }],
+    system: [{ cachePoint: { type: "default" } }, { text: "sys" }],
+  },
+});
+
+test("a breakpoint that moved is not reported as a changed prefix", async () => {
+  const box = await start();
+  await box.run("before_provider_request", marked("a"));
+  await box.run("message_end", answer(100, 900));
+  await box.run("before_provider_request", marked("a"));
+  // Served from the cache it was written to, so no miss either: only a moved breakpoint was in play.
+  await box.run("message_end", answer(20_000, 20_000));
+  expect(box.notify).not.toHaveBeenCalled();
+});
+
+test("writes nothing reads back turn the breakpoints after the system prompt off", async () => {
+  const box = await start();
+  const wasted = async (): Promise<void> => {
+    await box.run("before_provider_request", marked("a"));
+    await box.run("message_end", answer(100, 0, 20_000));
+  };
+  await wasted();
+  await wasted();
+  await wasted();
+  await wasted();
+  expect(box.notify).toHaveBeenCalledWith(
+    "Cache writes are not paying off: 80,000 tokens written, 0 read back. Breakpoints after the system prompt are off for this session.",
+    "warning",
+  );
+
+  const sent = await box.run("before_provider_request", marked("a"));
+  expect(sent).toStrictEqual({
+    messages: [{ content: [{ text: "a" }], role: "user" }],
+    system: [{ cachePoint: { type: "default" } }, { text: "sys" }],
+  });
+
+  // The reads are zero by construction now, so no miss is reported for them.
+  await box.run("message_end", answer(20_000, 0));
+  expect(box.notify).toHaveBeenCalledTimes(1);
+
+  await box.command("");
+  expect(box.notify).toHaveBeenLastCalledWith(
+    expect.stringContaining("Breakpoints after the system prompt are off for this session"),
+    "info",
+  );
+});
+
+test("a request that is not a body object is sent untouched", async () => {
+  const box = await start();
+  expect(await box.run("before_provider_request", { payload: { model: "m" } })).toBeUndefined();
 });

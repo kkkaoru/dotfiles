@@ -15,6 +15,8 @@ import {
   type Ledger,
   type Row,
 } from "./src/ledger.ts";
+import { withoutCacheMarkers, withoutMessageBreakpoints } from "./src/markers.ts";
+import { wasteText, writesWasted } from "./src/premium.ts";
 import { DurableLedgerStore } from "./src/store.ts";
 
 const STATUS_KEY = "prompt-cache";
@@ -35,6 +37,8 @@ interface Session extends Opened {
   reported: boolean;
   /** Whether the previous request reported cached tokens, so losing them is a drop. */
   warm: boolean;
+  /** Whether the provider stopped reading back what it was paid to write, so nothing is marked. */
+  stopped: boolean;
 }
 
 interface Held extends Opened {
@@ -135,7 +139,14 @@ function rowOf(message: AssistantMessage, part: Part, at: number): Row | undefin
     return undefined;
   }
   const prompt = (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
-  return { at, cached: usage.cacheRead ?? 0, model: message.model ?? "", part, prompt };
+  return {
+    at,
+    cached: usage.cacheRead ?? 0,
+    model: message.model ?? "",
+    part,
+    prompt,
+    wrote: usage.cacheWrite ?? 0,
+  };
 }
 
 async function open(context: ExtensionContext): Promise<Session> {
@@ -147,8 +158,62 @@ async function open(context: ExtensionContext): Promise<Session> {
     pending: null,
     previous: undefined,
     reported: false,
+    stopped: false,
     warm: false,
   };
+}
+
+function noticeFor(rows: readonly Row[]): string | undefined {
+  return writesWasted(rows)
+    ? `Cache writes are not paying off: ${wasteText(rows)}. Breakpoints after the system prompt are off for this session.`
+    : undefined;
+}
+
+/** Names the prompt the provider recomputed, and why, when it was large enough to cost something. */
+function reportMiss(active: Session, context: ExtensionContext, row: Row, warm: boolean): void {
+  if (!isMiss(row)) {
+    return;
+  }
+  if (row.part !== null) {
+    context.ui.notify(
+      `Cache break: ${String(row.prompt)} tokens recomputed after the ${row.part} changed.`,
+      "info",
+    );
+    return;
+  }
+  if (warm && !active.reported) {
+    active.reported = true;
+    context.ui.notify(
+      `Cache miss: ${String(row.prompt)} tokens recomputed although the prefix was unchanged; the provider dropped it.`,
+      "warning",
+    );
+  }
+}
+
+/** Records one answer, and names the cost that was paid for nothing the first time it happens. */
+function measure(active: Session, context: ExtensionContext, message: AssistantMessage): void {
+  const row = rowOf(message, active.pending, Date.now());
+  if (row === undefined) {
+    return;
+  }
+  active.pending = null;
+  // Nothing is dropped when no earlier reply was cached: an uncached prefix is then just cold.
+  const { warm } = active;
+  active.warm = row.cached > 0;
+  active.ledger = record(active.ledger, row);
+  active.store.save(active.ledger);
+  context.ui.setStatus(STATUS_KEY, statusText(active.ledger));
+  if (active.stopped) {
+    return;
+  }
+  // A cache write is billed above the input price, so writes nothing reads back are pure loss.
+  const notice = noticeFor(active.ledger.rows);
+  if (notice !== undefined) {
+    active.stopped = true;
+    context.ui.notify(notice, "warning");
+    return;
+  }
+  reportMiss(active, context, row, warm);
 }
 
 export default function promptCacheExtension(pi: ExtensionAPI): void {
@@ -187,9 +252,11 @@ export default function promptCacheExtension(pi: ExtensionAPI): void {
 
   pi.on("before_provider_request", async (event, context) => {
     const active = await ensure(context);
-    const current = fingerprint(event.payload);
+    // The breakpoints are compared away: one that moved is not a prefix the provider had to recompute.
+    const current = fingerprint(withoutCacheMarkers(event.payload));
     active.pending = active.previous === undefined ? null : changedPart(active.previous, current);
     active.previous = current;
+    return active.stopped ? withoutMessageBreakpoints(event.payload) : undefined;
   });
 
   pi.on("message_end", async (event, context) => {
@@ -197,40 +264,20 @@ export default function promptCacheExtension(pi: ExtensionAPI): void {
     if (message.role !== "assistant") {
       return;
     }
-    const active = await ensure(context);
-    const row = rowOf(message, active.pending, Date.now());
-    if (row === undefined) {
-      return;
-    }
-    active.pending = null;
-    // Nothing is dropped when no earlier reply was cached: an uncached prefix is then just cold.
-    const { warm } = active;
-    active.warm = row.cached > 0;
-    active.ledger = record(active.ledger, row);
-    active.store.save(active.ledger);
-    context.ui.setStatus(STATUS_KEY, statusText(active.ledger));
-    if (!isMiss(row)) {
-      return;
-    }
-    if (row.part !== null) {
-      context.ui.notify(
-        `Cache break: ${String(row.prompt)} tokens recomputed after the ${row.part} changed.`,
-        "info",
-      );
-    } else if (warm && !active.reported) {
-      active.reported = true;
-      context.ui.notify(
-        `Cache miss: ${String(row.prompt)} tokens recomputed although the prefix was unchanged; the provider dropped it.`,
-        "warning",
-      );
-    }
+    measure(await ensure(context), context, message);
   });
 
   pi.registerCommand("cache", {
     description: "Show this session's prompt cache hit rate and the prompts that were recomputed",
     handler: async (_args, context) => {
       const active = await ensure(context);
-      context.ui.notify(renderLedger(active.ledger).join("\n"), "info");
+      const lines = renderLedger(active.ledger);
+      if (active.stopped) {
+        lines.push(
+          "Breakpoints after the system prompt are off for this session: the writes were never read back.",
+        );
+      }
+      context.ui.notify(lines.join("\n"), "info");
     },
   });
 

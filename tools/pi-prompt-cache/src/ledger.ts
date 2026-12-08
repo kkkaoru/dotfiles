@@ -10,6 +10,8 @@ export interface Row {
   readonly part: string | null;
   /** The whole prompt: input + cacheRead + cacheWrite. */
   readonly prompt: number;
+  /** Tokens the provider charged as a cache write. */
+  readonly wrote: number;
 }
 
 export interface Ledger {
@@ -51,18 +53,32 @@ export function isMiss(row: Row): boolean {
   return row.prompt >= MISS_PROMPT && row.cached * 2 < row.prompt;
 }
 
-function isRow(value: unknown): value is Row {
+/** A stored row, as it was written; the fields added later are optional until it is filled in. */
+interface Stored extends Pick<Row, "at" | "cached" | "model" | "prompt"> {
+  readonly part?: string | null;
+  readonly wrote?: number;
+}
+
+function isStored(value: unknown): value is Stored {
   if (typeof value !== "object" || value === null) {
     return false;
   }
   const { at, cached, model, part, prompt } = value as Partial<Row>;
-  return (
+  const shaped =
     typeof at === "number" &&
     typeof cached === "number" &&
     typeof model === "string" &&
-    typeof prompt === "number" &&
-    (part === null || typeof part === "string")
-  );
+    typeof prompt === "number";
+  return shaped && (part === null || part === undefined || typeof part === "string");
+}
+
+function rowOf(value: unknown): Row | undefined {
+  if (!isStored(value)) {
+    return undefined;
+  }
+  const { at, cached, model, part, prompt, wrote } = value;
+  // A ledger written before the write count existed has none: it is not evidence either way.
+  return { at, cached, model, part: part ?? null, prompt, wrote: wrote ?? 0 };
 }
 
 export function parseLedger(text: string): Ledger {
@@ -73,7 +89,11 @@ export function parseLedger(text: string): Ledger {
     }
     const { rows } = parsed as { rows?: unknown };
     return Array.isArray(rows)
-      ? { rows: rows.filter((value: unknown) => isRow(value)) }
+      ? {
+          rows: rows
+            .map((value: unknown) => rowOf(value))
+            .filter((row: Row | undefined): row is Row => row !== undefined),
+        }
       : EMPTY_LEDGER;
   } catch {
     return EMPTY_LEDGER;

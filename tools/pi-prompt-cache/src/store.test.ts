@@ -31,8 +31,8 @@ async function onDisk(): Promise<{ readonly open: () => Promise<DurableLedgerSto
 }
 
 const twoRows: Ledger = record(
-  record(EMPTY_LEDGER, { at: 1, cached: 100, model: "m", part: null, prompt: 200 }),
-  { at: 2, cached: 50, model: "m", part: "tools", prompt: 200 },
+  record(EMPTY_LEDGER, { at: 1, cached: 100, model: "m", part: null, prompt: 200, wrote: 0 }),
+  { at: 2, cached: 50, model: "m", part: "tools", prompt: 200, wrote: 0 },
 );
 
 test("a saved ledger comes back after the store is reopened", async () => {
