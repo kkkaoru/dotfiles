@@ -1,5 +1,5 @@
 {
-  "lastChangelogVersion": "1.7.0",
+  "lastChangelogVersion": "1.8.0",
   "theme": "dracula",
   "tuiMode": "fullscreen",
   "defaultProvider": "cloudflare-ai-gateway",
@@ -11,12 +11,12 @@
     "keepRecentTokens": 12000,
     "modelOverrides": {
       "cloudflare-ai-gateway/workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017": {
-        "reserveTokens": 131072,
-        "keepRecentTokens": 12000
+        "reserveTokens": 196608,
+        "keepRecentTokens": 20000
       },
       "cloudflare-workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017": {
-        "reserveTokens": 131072,
-        "keepRecentTokens": 12000
+        "reserveTokens": 196608,
+        "keepRecentTokens": 20000
       },
       "strata/strata": {
         "reserveTokens": 12288,
@@ -43,8 +43,8 @@
   "retry": {
     "enabled": true,
     "maxRetries": 3,
-    "baseDelayMs": 65000,
-    "maxAgentDelayMs": 300000,
+    "baseDelayMs": 2000,
+    "maxAgentDelayMs": 60000,
     "provider": {
       "maxRetries": 0
     }
@@ -52,10 +52,10 @@
   "pi-effort-manager": {
     "dynamicDefault": true,
     "startEffort": "medium",
-    "endEffort": "xhigh",
-    "compactionEffort": "max",
+    "endEffort": "high",
+    "compactionEffort": "high",
     "compactionResetInterval": 1,
-    "compactionResetEffort": "xhigh",
+    "compactionResetEffort": "high",
     "progressTextOnCompaction": true,
     "progressTextOnEffortChange": true,
     "rampStartRatio": 0.6
