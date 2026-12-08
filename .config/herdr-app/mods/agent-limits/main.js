@@ -199,7 +199,7 @@ export function parseGatewayCost(stdout) {
  *  the script printed no number (no credentials, no Cost Explorer access, no answer). */
 export function parseAwsCost(stdout) {
   const cost = Number.parseFloat(stdout);
-  return Number.isFinite(cost) ? [{ text: `$${cost.toFixed(1)}/day` }] : null;
+  return Number.isFinite(cost) ? [{ text: `$${cost.toFixed(2)}/day` }] : null;
 }
 
 // [Herdr's or this mod's SVG icon, tinted (one-color glyph) or drawn as is, key,
