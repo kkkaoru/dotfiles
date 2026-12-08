@@ -38,6 +38,21 @@ DeepSWE/Pier eval leftovers (task images, job dirs) can be removed with:
 ./scripts/cleanup-deepswe-disk.sh
 ```
 
+## Modifier sync across keyboards
+
+`tools/modifier-sync` is a menu bar app that makes Shift, Control, Option, Command,
+and Fn behave as one keyboard-wide state across every keyboard on the Mac. It
+does not use Karabiner-Elements.
+
+```sh
+./scripts/install-modifier-sync.sh --if-needed
+```
+
+`create-symlinks.sh` runs this automatically. Grant Input Monitoring and
+Accessibility once per machine in System Settings; the app asks macOS for both
+when it starts and shows the state in its menu. See
+[tools/modifier-sync/README.md](tools/modifier-sync/README.md).
+
 ## Apple Pro Apps / Executor MCP
 
 Motion・Compressor・Final Cut Pro・Logic Pro・MainStageは、
