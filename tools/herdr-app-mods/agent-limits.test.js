@@ -298,7 +298,7 @@ test("render shows each provider's windows, a dash for one that failed or has no
     ["icons/antigravity.svg", "💧7d88%", "🤖7d40%", "🅰️7d60%"],
     ["mods/agent-limits/colab.svg", "194CU"],
     ["mods/agent-limits/cloudflare.svg", "$18.2/24h"],
-    ["mods/agent-limits/bedrock.svg", "$2.2/day"],
+    ["mods/agent-limits/bedrock.svg", "$2.19/day"],
   ]);
 });
 
@@ -389,8 +389,8 @@ test("parseGatewayCost reads the day's dollars, or is null when the script print
 });
 
 test("parseAwsCost reads the day's dollars, or is null when the script printed none", () => {
-  expect(parseAwsCost(BEDROCK)).toStrictEqual([{ text: "$2.2/day" }]);
-  expect(parseAwsCost("0\n")).toStrictEqual([{ text: "$0.0/day" }]);
+  expect(parseAwsCost(BEDROCK)).toStrictEqual([{ text: "$2.19/day" }]);
+  expect(parseAwsCost("0\n")).toStrictEqual([{ text: "$0.00/day" }]);
   expect(parseAwsCost("")).toBe(null);
 });
 
