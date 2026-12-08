@@ -52,6 +52,13 @@
 !.config/zed
 .config/zed/{prompts,conversations,themes}
 
+# Terraform: state and local account values stay on this machine.
+terraform/**/.terraform/
+terraform/**/*.tfstate
+terraform/**/*.tfstate.*
+terraform/**/*.tfplan
+terraform/**/terraform.tfvars
+
 node_modules
 __pycache__/
 *.py[cod]
