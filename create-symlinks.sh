@@ -286,6 +286,12 @@ fi
 if [ -x "${DOTPATH}/scripts/strata-idle-stop.sh" ]; then
   "${DOTPATH}/scripts/strata-idle-stop.sh" --install
 fi
+# Share modifier keys across every attached keyboard. Building is skipped when
+# the installed binary is newer than the sources; permissions stay per-machine.
+if [ -x "${DOTPATH}/scripts/install-modifier-sync.sh" ]; then
+  "${DOTPATH}/scripts/install-modifier-sync.sh" --if-needed \
+    || echo "modifier-sync: install failed; see the error above" >&2
+fi
 # Bonsai is a model inside oMLX. The old mlx_vlm timer would keep a second server resident.
 if [ -x "${DOTPATH}/scripts/bonsai-idle-stop.sh" ]; then
   "${DOTPATH}/scripts/bonsai-idle-stop.sh" --uninstall
