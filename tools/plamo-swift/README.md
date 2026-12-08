@@ -30,17 +30,22 @@ Which server a machine can run, and the setup steps for a macOS version other th
 
 ## Backends
 
-The default backend is `npu`. It builds the decoder as Core ML programs and asks for `.all`, which
-keeps the Neural Engine eligible while allowing Core ML to place work on the GPU or CPU. The MLX
-4-bit `PlamoModel` is not constructed on this path. On a machine without a Neural Engine, `.all`
-still lets Core ML use the GPU and CPU. If Core ML cannot be built or loaded at all, the runtime
-falls back to MLX/Metal and records the reason.
+The default backend is `gpu`: the MLX 4-bit `PlamoModel` on Metal. `npu` is opt-in and builds the
+decoder as Core ML programs, asking for `.all`, which keeps the Neural Engine eligible while
+allowing Core ML to place work on the GPU or CPU. If Core ML cannot be built or loaded at all, the
+runtime falls back to MLX/Metal and records the reason.
 
 ```sh
-plamo-swift serve --model <dir>                  # npu: Core ML, Neural Engine eligible
-plamo-swift serve --model <dir> --backend gpu    # explicit MLX/Metal
+plamo-swift serve --model <dir>                  # gpu: MLX/Metal
+plamo-swift serve --model <dir> --backend npu    # Core ML, Neural Engine eligible
 plamo-swift serve --model <dir> --backend cpu    # Core ML .cpuOnly; never the GPU
 ```
+
+`npu` is not the default because it measured far slower on this model: 17.24 ms per decode step
+against 2.56–2.87 ms, and 7.49 s against ~38 ms for a 500-token prefill, with identical output.
+`MLComputePlan` shows the placement is real — all 89 compute operations of each of the 16 layer
+models, and 8 of the head model, prefer the Neural Engine — so the cost is Core ML's per-operation
+efficiency rather than a silent fall back to the CPU.
 
 `--backend gpu` is the direct MLX/Metal path and never tries Core ML. `--backend cpu` never falls
 back to the GPU. Every command reports the effective backend: `load`, `generate`, `bench`, `debug`

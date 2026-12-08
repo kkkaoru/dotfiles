@@ -63,7 +63,7 @@ public actor ModelRuntime: CompletionProviding, TokenCounting {
     private let coreMLCache: URL?
     private let neuralEngineAvailable: Bool
 
-    /// The backend the caller asked for. `npu` is the default and may fall back to MLX.
+    /// The backend the caller asked for. `gpu` is the default; `npu` may fall back to it.
     public let requestedBackend: InferenceBackend
     /// The backend actually serving requests. It changes when Core ML cannot load and `npu` falls
     /// back to MLX, which is the one fallback a caller cannot infer from its own argument.

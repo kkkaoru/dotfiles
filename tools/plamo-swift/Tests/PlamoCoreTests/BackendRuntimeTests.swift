@@ -43,8 +43,8 @@ private func runtime(
         })
 }
 
-@Test func theDefaultBackendIsTheCoreMLNPUPath() {
-    #expect(InferenceBackend.default == .npu)
+@Test func theDefaultBackendIsTheMLXMetalPath() {
+    #expect(InferenceBackend.default == .gpu)
 }
 
 @Test func coreMLComputeUnitCandidatesMatchTheBackend() {

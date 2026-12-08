@@ -14,9 +14,12 @@ private func runtime(_ name: String) throws -> ModelRuntime {
             at: Fixtures.directory.appendingPathComponent(file),
             to: directory.appendingPathComponent(file))
     }
+    // Pinned to Core ML: these tests cover the Core ML engine's own paths, and the default is
+    // now the MLX/Metal one that BackendRuntimeTests exercises.
     return try ModelRuntime(
         modelDirectory: directory,
-        tokenizerBlob: directory.appendingPathComponent("mini-tokenizer.bin"))
+        tokenizerBlob: directory.appendingPathComponent("mini-tokenizer.bin"),
+        backend: .npu)
 }
 
 @Test func warmUpRunsOneForwardPass() async throws {
