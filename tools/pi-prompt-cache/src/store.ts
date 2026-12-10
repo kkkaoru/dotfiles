@@ -1,4 +1,6 @@
 // This TypeScript file is executed with Bun.
+import { readdir, rm, stat } from "node:fs/promises";
+import path from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai";
 import {
@@ -21,6 +23,41 @@ const DOCUMENT = defineDoc<LedgerDocument>({
   initial: () => ({ state: "" }),
 });
 const CONTEXT = BACKGROUND_CONTEXT;
+/**
+ * Every commit appends a full copy of the ledger and nothing reclaims it, so the sidecar grows with
+ * the number of answers, and opening the session reads all of it into memory. One commit a minute
+ * keeps that bounded; the ledger in memory is what the status line and /cache read.
+ */
+const COMMIT_INTERVAL_MS = 60_000;
+/** A ledger holds 200 rows, so a healthy sidecar is kilobytes. This large is one written before the
+ * throttle, which is an out-of-memory crash on open: it is derived accounting, so it starts over. */
+const SIDECAR_LIMIT = 32 * 1024 * 1024;
+
+/** Deletes the sidecars of a ledger directory that no longer fit in memory when the session opens. */
+export async function retireOversizedSidecars(
+  directory: string,
+  limit: number = SIDECAR_LIMIT,
+): Promise<void> {
+  const names = await readdir(directory);
+  const paths = names
+    .filter((name) => name.endsWith(".jsonl"))
+    .map((name) => path.join(directory, name));
+  const sizes = await Promise.all(
+    paths.map(async (file) => {
+      const info = await stat(file);
+      return info.size;
+    }),
+  );
+  if (!sizes.some((size) => size > limit)) {
+    return;
+  }
+  // The markers go first: records without a marker are read and then ignored, not corruption.
+  const main = paths.find((file) => file.endsWith("main.jsonl"));
+  if (main !== undefined) {
+    await rm(main, { force: true });
+  }
+  await Promise.all(paths.map(async (file) => rm(file, { force: true })));
+}
 
 /** The request ledger, committed to Pi Durable storage before the next request is measured. */
 export class DurableLedgerStore {
@@ -29,6 +66,8 @@ export class DurableLedgerStore {
   #pending: Promise<void> = Promise.resolve();
   #failure: Error | undefined;
   #closed = false;
+  #lastCommit = 0;
+  #unsaved: Ledger | undefined;
 
   private constructor(harness: Harness, report: (error: unknown) => void) {
     this.#harness = harness;
@@ -56,7 +95,17 @@ export class DurableLedgerStore {
   }
 
   save(ledger: Ledger): void {
+    this.#unsaved = ledger;
+    if (Date.now() - this.#lastCommit < COMMIT_INTERVAL_MS) {
+      return;
+    }
+    this.#write(ledger);
+  }
+
+  #write(ledger: Ledger): void {
     const serialized: string = JSON.stringify(ledger);
+    this.#lastCommit = Date.now();
+    this.#unsaved = undefined;
     this.#enqueue(async () => {
       await this.#harness.commit(async (tx) => {
         const doc = await tx.doc(DOCUMENT);
@@ -75,6 +124,10 @@ export class DurableLedgerStore {
   async close(): Promise<void> {
     if (this.#closed) {
       return;
+    }
+    const unsaved = this.#unsaved;
+    if (unsaved !== undefined) {
+      this.#write(unsaved);
     }
     this.#closed = true;
     try {

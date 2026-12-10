@@ -17,7 +17,7 @@ import {
 } from "./src/ledger.ts";
 import { withoutCacheMarkers, withoutMessageBreakpoints } from "./src/markers.ts";
 import { wasteText, writesWasted } from "./src/premium.ts";
-import { DurableLedgerStore } from "./src/store.ts";
+import { DurableLedgerStore, retireOversizedSidecars } from "./src/store.ts";
 
 const STATUS_KEY = "prompt-cache";
 
@@ -97,6 +97,14 @@ function reuse(directory: string, entry: Held): Opened {
   return { release: async () => releaseHeld(directory), store: entry.store };
 }
 
+/** Creates the directory, takes its lock, and never leaves a sidecar too large to open in memory. */
+async function prepareLedgerDirectory(directory: string): Promise<() => Promise<void>> {
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const release = await lock(directory, { retries: 0 });
+  await retireOversizedSidecars(directory);
+  return release;
+}
+
 async function openStore(context: ExtensionContext): Promise<Opened> {
   const file: string | undefined = context.sessionManager.getSessionFile();
   const report = reportWith(context);
@@ -115,8 +123,7 @@ async function openStore(context: ExtensionContext): Promise<Opened> {
   }
   let release: (() => Promise<void>) | undefined = undefined;
   try {
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    release = await lock(directory, { retries: 0 });
+    release = await prepareLedgerDirectory(directory);
     const storage = await openNodeJsonlStorage(directory, BACKGROUND_CONTEXT, { fsync: true });
     const store = await DurableLedgerStore.open(storage, report);
     held().set(directory, { refs: 1, release, store });
