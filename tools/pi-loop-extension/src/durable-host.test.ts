@@ -15,7 +15,17 @@ import type { LoopContext } from "./contracts.ts";
 import { createLoopState, LOOP_STATE_ENTRY_TYPE } from "./state.ts";
 
 const release = vi.hoisted(() => vi.fn(async () => undefined));
-vi.mock("node:fs/promises", () => ({ mkdir: vi.fn() }));
+const missingError = (): Error => Object.assign(new Error("missing"), { code: "ENOENT" });
+vi.mock("node:fs/promises", () => ({
+  mkdir: vi.fn(),
+  readFile: vi.fn(async () => {
+    throw missingError();
+  }),
+  rm: vi.fn(async () => undefined),
+  writeFile: vi.fn(async () => {
+    throw missingError();
+  }),
+}));
 vi.mock("proper-lockfile", () => ({ lock: vi.fn(async () => release) }));
 vi.mock("@earendil-works/pi-durable/storage/jsonl/node", () => ({
   openNodeJsonlStorage: vi.fn(async () => new MemoryStorage()),

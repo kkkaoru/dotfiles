@@ -15,8 +15,18 @@ vi.mock("./cleanup.ts", () => ({
   },
 }));
 
-vi.mock("node:fs/promises", () => ({ mkdir: vi.fn().mockResolvedValue(undefined) }));
-vi.mock("proper-lockfile", () => ({ lock: vi.fn().mockResolvedValue(vi.fn()) }));
+const missingError = (): Error => Object.assign(new Error("missing"), { code: "ENOENT" });
+vi.mock("node:fs/promises", () => ({
+  mkdir: vi.fn(async () => undefined),
+  readFile: vi.fn(async () => {
+    throw missingError();
+  }),
+  rm: vi.fn(async () => undefined),
+  writeFile: vi.fn(async () => {
+    throw missingError();
+  }),
+}));
+vi.mock("proper-lockfile", () => ({ lock: vi.fn(async () => vi.fn(async () => undefined)) }));
 vi.mock("@earendil-works/pi-durable/storage/jsonl/node", () => ({
   openNodeJsonlStorage: vi.fn(async () => new MemoryStorage()),
 }));

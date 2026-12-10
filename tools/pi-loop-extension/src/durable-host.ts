@@ -3,10 +3,10 @@ import { mkdir } from "node:fs/promises";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
-import { lock } from "proper-lockfile";
 import type { LoopExtensionHost } from "../index.ts";
 import type { LoopContext } from "./contracts.ts";
 import { DurableLoopStore } from "./durable-store.ts";
+import { acquireDirectoryLease, isLockHeldError } from "./lock-lease.ts";
 import type { Scheduler } from "./scheduler.ts";
 import { latestLoopState, LOOP_STATE_ENTRY_TYPE, type LoopRuntimeState } from "./state.ts";
 
@@ -18,9 +18,6 @@ interface DurableHost {
 const ACTIVE_HOLDERS_KEY: symbol = Symbol.for("dotfiles.loop.active-holders");
 const LOCK_HELD_WARNING =
   "Pi Durable loop unavailable: another Pi process holds this session lock. Close the other session and run /reload or /loop to take over." satisfies string;
-
-const isLockHeldError = (error: unknown): boolean =>
-  error instanceof Error && "code" in error && error.code === "ELOCKED";
 
 function holderRegistry(): object {
   const existing: unknown = Reflect.get(globalThis, ACTIVE_HOLDERS_KEY);
@@ -73,10 +70,13 @@ class DurableSession {
   #release: (() => Promise<void>) | undefined;
   #ready: Promise<void> | undefined;
   #stopping: Promise<void> | undefined;
+  #lastContext: LoopContext | undefined;
   startHandler: Parameters<LoopExtensionHost["on"]>[1] | undefined;
+  shutdownHandler: Parameters<LoopExtensionHost["on"]>[1] | undefined;
   stopped = false;
   #lockHeld = false;
   #lockNotified = false;
+  #yielded = false;
   #failed = false;
 
   assertRunning(): void {
@@ -86,7 +86,7 @@ class DurableSession {
   }
 
   isInactive(): boolean {
-    return this.stopped || this.#lockHeld || this.#failed;
+    return this.stopped || this.#lockHeld || this.#yielded || this.#failed;
   }
 
   async ensureReady(context: LoopContext, event?: unknown): Promise<void> {
@@ -95,15 +95,42 @@ class DurableSession {
     return this.#ready;
   }
 
+  async ensureActiveTurn(context: LoopContext): Promise<void> {
+    if (this.stopped || this.#lockHeld || this.#failed) {
+      return;
+    }
+    if (this.#yielded) {
+      this.#yielded = false;
+    }
+    await this.ensureReady(context);
+  }
+
   async ensureCommandReady(context: LoopContext): Promise<void> {
     this.assertRunning();
-    if (this.#lockHeld || this.#failed) {
+    if (this.#lockHeld || this.#yielded || this.#failed) {
       this.#lockHeld = false;
+      this.#yielded = false;
       this.#failed = false;
     }
     await this.ensureReady(context);
     this.assertRunning();
     this.requireStore();
+  }
+
+  async #yieldOwnership(): Promise<void> {
+    if (this.stopped || this.#yielded) {
+      return;
+    }
+    this.#yielded = true;
+    this.#ready = undefined;
+    const context = this.#lastContext;
+    try {
+      if (context !== undefined) {
+        await this.shutdownHandler?.({ type: "session_shutdown", reason: "yield" }, context);
+      }
+    } finally {
+      await this.close();
+    }
   }
 
   async #initialize(context: LoopContext, event: unknown): Promise<void> {
@@ -113,6 +140,7 @@ class DurableSession {
       await this.requireStore().flush();
       this.#lockHeld = false;
       this.#lockNotified = false;
+      this.#yielded = false;
       this.#failed = false;
     } catch (error) {
       await this.close();
@@ -137,6 +165,7 @@ class DurableSession {
     }
     this.stopped = false;
     this.#lockHeld = false;
+    this.#yielded = false;
     this.#failed = false;
     await this.ensureReady(context, event);
   }
@@ -161,6 +190,7 @@ class DurableSession {
         this.#ready = undefined;
         this.#lockHeld = false;
         this.#lockNotified = false;
+        this.#yielded = false;
         this.#failed = false;
       }
     }
@@ -169,7 +199,7 @@ class DurableSession {
   requireStore(): DurableLoopStore {
     if (this.store === undefined) {
       throw new Error(
-        this.#lockHeld
+        this.#lockHeld || this.#yielded
           ? "Pi Durable loop session is locked by another Pi process."
           : "Pi Durable loop session is not ready.",
       );
@@ -183,6 +213,9 @@ class DurableSession {
   ): Parameters<LoopExtensionHost["on"]>[1] {
     if (event === "session_start") {
       this.startHandler = handler;
+    }
+    if (event === "session_shutdown") {
+      this.shutdownHandler = handler;
     }
     return async (value, context) => {
       if (event === "session_shutdown") {
@@ -210,6 +243,7 @@ class DurableSession {
 
   async open(context: LoopContext): Promise<LoopContext> {
     await this.close();
+    this.#lastContext = context;
     const file: string | undefined = context.sessionManager?.getSessionFile?.();
     const report = (error: unknown): void => {
       context.ui.notify(`Pi Durable loop stopped: ${String(error)}`, "error");
@@ -240,10 +274,12 @@ class DurableSession {
     const directory = `${file}.loop-durable`;
     await releasePreviousHolder(directory);
     await mkdir(directory, { recursive: true, mode: 0o700 });
-    this.#release = await lock(directory, {
-      retries: 0,
+    const lease = await acquireDirectoryLease({
+      directory,
       onCompromised: (error) => this.store?.fail(error),
+      onYield: async () => this.#yieldOwnership(),
     });
+    this.#release = lease.release;
     const holder = async (): Promise<void> => {
       this.stopped = true;
       await this.close();
@@ -280,9 +316,7 @@ class DurableSession {
 export function durableHost(original: LoopExtensionHost): DurableHost {
   const session = new DurableSession();
   original.on("before_agent_start", async (_event, context) => {
-    if (!session.isInactive()) {
-      await session.ensureReady(context);
-    }
+    await session.ensureActiveTurn(context);
   });
   return {
     scheduler: {

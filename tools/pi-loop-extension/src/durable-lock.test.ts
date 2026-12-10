@@ -8,14 +8,23 @@ import type { LoopContext } from "./contracts.ts";
 import { durableHost } from "./durable-host.ts";
 
 const release = vi.hoisted(() => vi.fn(async () => undefined));
-vi.mock("node:fs/promises", () => ({ mkdir: vi.fn() }));
+const missingError = (): Error => Object.assign(new Error("missing"), { code: "ENOENT" });
+vi.mock("node:fs/promises", () => ({
+  mkdir: vi.fn(),
+  readFile: vi.fn(async () => {
+    throw missingError();
+  }),
+  rm: vi.fn(async () => undefined),
+  writeFile: vi.fn(async () => {
+    throw missingError();
+  }),
+}));
 vi.mock("proper-lockfile", () => ({ lock: vi.fn(async () => release) }));
 vi.mock("@earendil-works/pi-durable/storage/jsonl/node", () => ({
   openNodeJsonlStorage: vi.fn(async () => new MemoryStorage()),
 }));
 afterEach(() => {
   vi.clearAllMocks();
-  vi.restoreAllMocks();
 });
 
 it("warns once and stays quiet on passive events when another process holds the lock", async () => {
