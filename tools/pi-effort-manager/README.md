@@ -148,7 +148,7 @@ flowchart TD
   ledger -- yes --> pi["Pi's compact() at compactionEffort<br/>+ abandoned-approaches guideline + ledger"]
   native -- no --> segments{"History fits the<br/>8-segment allowance?"}
   segments -- yes --> bounded["Bounded segments at low reasoning<br/>with durable checkpoints + ledger"]
-  segments -- no --> emergency["Lossy emergency recovery:<br/>head + newest tail, no provider call"]
+  segments -- no --> emergency["Lossy emergency recovery:<br/>head + newest tail, no provider call, ≤8 KiB"]
   pi --> saved["Handoff saved; original JSONL kept"]
   bounded --> saved
   emergency --> saved
@@ -206,7 +206,9 @@ cancelling. The guard selects the beginning (one quarter) and the newest tail (t
 eight-segment character budget without allocating code-point arrays or splitting surrogate pairs.
 If that selection still exceeds the byte budget, its middle is trimmed (a quarter head, the rest
 tail), so multibyte history keeps its newest tail. The handoff is saved immediately with no provider
-call. The UI warns and the summary permanently records the omission. This is not a failure, but the
+call and is capped at 8,192 UTF-8 bytes (a quarter of the input budget on smaller windows), so it
+leaves room below the compaction threshold instead of triggering another compaction on the next
+turn. The UI warns and the summary permanently records the omission. This is not a failure, but the
 gap is not evidence that missing work was completed; consult the original session.
 
 ### Provider notes

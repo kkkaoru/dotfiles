@@ -105,6 +105,7 @@ it("recovers an xAI-sized truncated history without provider calls", async () =>
   });
   expect(complete).not.toHaveBeenCalled();
   expect(result.text).toMatch(/^Emergency recovery compaction:/u);
+  expect(Buffer.byteLength(result.text, "utf8")).toBeLessThanOrEqual(8192);
   expect(result.usage.totalTokens).toBe(0);
 });
 
@@ -123,6 +124,7 @@ it("automatically recovers histories beyond 8 chunks without unbounded calls", a
   expect(result.text).toMatch(
     /^Emergency recovery compaction:[\s\S]*ORIGINAL GOAL[\s\S]*LATEST TASK$/u,
   );
+  expect(Buffer.byteLength(result.text, "utf8")).toBeLessThanOrEqual(3000);
   expect(result.usage.totalTokens).toBe(0);
 });
 
@@ -136,6 +138,7 @@ it("recovers without a notification callback or provider call", async () => {
   });
   expect(complete).not.toHaveBeenCalled();
   expect(result.text).toMatch(/^Emergency recovery compaction:/u);
+  expect(Buffer.byteLength(result.text, "utf8")).toBeLessThanOrEqual(3000);
 });
 
 it("rejects failed segmented recovery without partial output", async () => {
