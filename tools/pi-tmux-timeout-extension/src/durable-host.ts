@@ -9,19 +9,66 @@ import type { CompletionDeliveryContext } from "./delivery.ts";
 import { DurableTmuxState } from "./durable-state.ts";
 import { TMUX_SESSION_ENTRY_TYPE, TMUX_COMPLETED_ENTRY_TYPE } from "./persistence.ts";
 
+const ACTIVE_HOLDERS_KEY: symbol = Symbol.for("dotfiles.tmux.active-holders");
+const LOCK_HELD_WARNING =
+  "Pi Durable tmux unavailable: another Pi process holds this session lock. Close the other session and run /reload or /tmux-tasks to take over." satisfies string;
+
+const isLockHeldError = (error: unknown): boolean =>
+  error instanceof Error && "code" in error && error.code === "ELOCKED";
+
+function holderRegistry(): object {
+  const existing: unknown = Reflect.get(globalThis, ACTIVE_HOLDERS_KEY);
+  if (existing instanceof Object) {
+    return existing;
+  }
+  const created: object = {};
+  Reflect.set(globalThis, ACTIVE_HOLDERS_KEY, created);
+  return created;
+}
+
+async function releasePreviousHolder(directory: string): Promise<void> {
+  const registry: object = holderRegistry();
+  const previous: unknown = Reflect.get(registry, directory);
+  if (typeof previous !== "function") {
+    return;
+  }
+  Reflect.deleteProperty(registry, directory);
+  await Promise.resolve(Reflect.apply(previous, undefined, []));
+}
+
+function registerHolder(directory: string, close: () => Promise<void>): void {
+  Reflect.set(holderRegistry(), directory, close);
+}
+
+function unregisterHolder(directory: string, close: () => Promise<void>): void {
+  const registry: object = holderRegistry();
+  if (Reflect.get(registry, directory) === close) {
+    Reflect.deleteProperty(registry, directory);
+  }
+}
+
 class DurableSession {
   state: DurableTmuxState | undefined;
   readonly pending = new Set<string>();
+  #directory: string | undefined;
+  #holder: (() => Promise<void>) | undefined;
   #release: (() => Promise<void>) | undefined;
   #ready: Promise<void> | undefined;
   #stopping: Promise<void> | undefined;
   startHandler: Parameters<TmuxExtensionHost["on"]>[1] | undefined;
   stopped = false;
+  #lockHeld = false;
+  #lockNotified = false;
+  #failed = false;
 
   assertRunning(): void {
     if (this.stopped) {
       throw new Error("Pi Durable session is stopped.");
     }
+  }
+
+  isInactive(): boolean {
+    return this.stopped || this.#lockHeld || this.#failed;
   }
 
   async ensureReady(context: CompletionDeliveryContext, event?: unknown): Promise<void> {
@@ -30,13 +77,37 @@ class DurableSession {
     return this.#ready;
   }
 
+  async ensureCommandReady(context: CompletionDeliveryContext): Promise<DurableTmuxState> {
+    this.assertRunning();
+    if (this.#lockHeld || this.#failed) {
+      this.#lockHeld = false;
+      this.#failed = false;
+    }
+    await this.ensureReady(context);
+    this.assertRunning();
+    return this.requireState();
+  }
+
   async #initialize(context: CompletionDeliveryContext, event: unknown): Promise<void> {
     try {
       const active = await this.open(context);
       await this.startHandler?.(event ?? { type: "session_start", reason: "startup" }, active);
       await this.requireState().flush();
+      this.#lockHeld = false;
+      this.#lockNotified = false;
+      this.#failed = false;
     } catch (error) {
       await this.close();
+      this.#ready = undefined;
+      if (isLockHeldError(error)) {
+        this.#lockHeld = true;
+        if (!this.#lockNotified) {
+          this.#lockNotified = true;
+          context.ui.notify(LOCK_HELD_WARNING, "warning");
+        }
+        return;
+      }
+      this.#failed = true;
       throw error;
     }
   }
@@ -47,6 +118,8 @@ class DurableSession {
       this.#stopping = undefined;
     }
     this.stopped = false;
+    this.#lockHeld = false;
+    this.#failed = false;
     await this.ensureReady(context, event);
   }
 
@@ -68,13 +141,20 @@ class DurableSession {
         await this.close();
       } finally {
         this.#ready = undefined;
+        this.#lockHeld = false;
+        this.#lockNotified = false;
+        this.#failed = false;
       }
     }
   }
 
   requireState(): DurableTmuxState {
     if (this.state === undefined) {
-      throw new Error("Pi Durable tmux session is not ready");
+      throw new Error(
+        this.#lockHeld
+          ? "Pi Durable tmux session is locked by another Pi process."
+          : "Pi Durable tmux session is not ready",
+      );
     }
     this.state.assertHealthy();
     return this.state;
@@ -99,14 +179,14 @@ class DurableSession {
         await this.start(context, value);
         return;
       }
-      if (this.stopped) {
+      if (this.isInactive()) {
         return;
       }
       if (context === undefined) {
         throw new Error("Missing Pi tmux session context");
       }
       await this.ensureReady(context);
-      if (this.stopped) {
+      if (this.isInactive()) {
         return;
       }
       const state = this.requireState();
@@ -151,11 +231,19 @@ class DurableSession {
       return DurableTmuxState.open(new MemoryStorage(), report);
     }
     const directory = `${file}.tmux-durable`;
+    await releasePreviousHolder(directory);
     await mkdir(directory, { recursive: true, mode: 0o700 });
     this.#release = await lock(directory, {
       retries: 0,
       onCompromised: (error) => this.state?.fail(error),
     });
+    const holder = async (): Promise<void> => {
+      this.stopped = true;
+      await this.close();
+    };
+    this.#directory = directory;
+    this.#holder = holder;
+    registerHolder(directory, holder);
     return DurableTmuxState.open(
       await openNodeJsonlStorage(directory, BACKGROUND_CONTEXT, { fsync: true }),
       report,
@@ -164,10 +252,17 @@ class DurableSession {
 
   async close(): Promise<void> {
     const { state } = this;
+    const directory = this.#directory;
+    const holder = this.#holder;
     const release = this.#release;
+    this.#directory = undefined;
+    this.#holder = undefined;
     this.#release = undefined;
     this.state = undefined;
     this.pending.clear();
+    if (directory !== undefined && holder !== undefined) {
+      unregisterHolder(directory, holder);
+    }
     try {
       await state?.close();
     } finally {
@@ -228,9 +323,7 @@ export function durableTmuxHost(original: TmuxExtensionHost): TmuxExtensionHost 
       original.registerCommand?.(name, {
         ...definition,
         handler: async (args, context) => {
-          await session.ensureReady(context);
-          session.assertRunning();
-          const state = session.requireState();
+          const state = await session.ensureCommandReady(context);
           await definition.handler(args, context);
           if (!session.stopped && session.state === state) {
             await state.flush();

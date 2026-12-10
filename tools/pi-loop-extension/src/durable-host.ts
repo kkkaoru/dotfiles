@@ -15,6 +15,44 @@ interface DurableHost {
   readonly scheduler: Scheduler;
 }
 
+const ACTIVE_HOLDERS_KEY: symbol = Symbol.for("dotfiles.loop.active-holders");
+const LOCK_HELD_WARNING =
+  "Pi Durable loop unavailable: another Pi process holds this session lock. Close the other session and run /reload or /loop to take over." satisfies string;
+
+const isLockHeldError = (error: unknown): boolean =>
+  error instanceof Error && "code" in error && error.code === "ELOCKED";
+
+function holderRegistry(): object {
+  const existing: unknown = Reflect.get(globalThis, ACTIVE_HOLDERS_KEY);
+  if (existing instanceof Object) {
+    return existing;
+  }
+  const created: object = {};
+  Reflect.set(globalThis, ACTIVE_HOLDERS_KEY, created);
+  return created;
+}
+
+async function releasePreviousHolder(directory: string): Promise<void> {
+  const registry: object = holderRegistry();
+  const previous: unknown = Reflect.get(registry, directory);
+  if (typeof previous !== "function") {
+    return;
+  }
+  Reflect.deleteProperty(registry, directory);
+  await Promise.resolve(Reflect.apply(previous, undefined, []));
+}
+
+function registerHolder(directory: string, close: () => Promise<void>): void {
+  Reflect.set(holderRegistry(), directory, close);
+}
+
+function unregisterHolder(directory: string, close: () => Promise<void>): void {
+  const registry: object = holderRegistry();
+  if (Reflect.get(registry, directory) === close) {
+    Reflect.deleteProperty(registry, directory);
+  }
+}
+
 function restoredContext(context: LoopContext, state: LoopRuntimeState | undefined): LoopContext {
   const entries =
     state === undefined ? [] : [{ type: "custom", customType: LOOP_STATE_ENTRY_TYPE, data: state }];
@@ -30,16 +68,25 @@ function restoredContext(context: LoopContext, state: LoopRuntimeState | undefin
 
 class DurableSession {
   store: DurableLoopStore | undefined;
+  #directory: string | undefined;
+  #holder: (() => Promise<void>) | undefined;
   #release: (() => Promise<void>) | undefined;
   #ready: Promise<void> | undefined;
   #stopping: Promise<void> | undefined;
   startHandler: Parameters<LoopExtensionHost["on"]>[1] | undefined;
   stopped = false;
+  #lockHeld = false;
+  #lockNotified = false;
+  #failed = false;
 
   assertRunning(): void {
     if (this.stopped) {
       throw new Error("Pi Durable session is stopped.");
     }
+  }
+
+  isInactive(): boolean {
+    return this.stopped || this.#lockHeld || this.#failed;
   }
 
   async ensureReady(context: LoopContext, event?: unknown): Promise<void> {
@@ -48,13 +95,37 @@ class DurableSession {
     return this.#ready;
   }
 
+  async ensureCommandReady(context: LoopContext): Promise<void> {
+    this.assertRunning();
+    if (this.#lockHeld || this.#failed) {
+      this.#lockHeld = false;
+      this.#failed = false;
+    }
+    await this.ensureReady(context);
+    this.assertRunning();
+    this.requireStore();
+  }
+
   async #initialize(context: LoopContext, event: unknown): Promise<void> {
     try {
       const active = await this.open(context);
       await this.startHandler?.(event ?? { type: "session_start", reason: "startup" }, active);
       await this.requireStore().flush();
+      this.#lockHeld = false;
+      this.#lockNotified = false;
+      this.#failed = false;
     } catch (error) {
       await this.close();
+      this.#ready = undefined;
+      if (isLockHeldError(error)) {
+        this.#lockHeld = true;
+        if (!this.#lockNotified) {
+          this.#lockNotified = true;
+          context.ui.notify(LOCK_HELD_WARNING, "warning");
+        }
+        return;
+      }
+      this.#failed = true;
       throw error;
     }
   }
@@ -65,6 +136,8 @@ class DurableSession {
       this.#stopping = undefined;
     }
     this.stopped = false;
+    this.#lockHeld = false;
+    this.#failed = false;
     await this.ensureReady(context, event);
   }
 
@@ -86,13 +159,20 @@ class DurableSession {
         await this.close();
       } finally {
         this.#ready = undefined;
+        this.#lockHeld = false;
+        this.#lockNotified = false;
+        this.#failed = false;
       }
     }
   }
 
   requireStore(): DurableLoopStore {
     if (this.store === undefined) {
-      throw new Error("Pi Durable loop session is not ready.");
+      throw new Error(
+        this.#lockHeld
+          ? "Pi Durable loop session is locked by another Pi process."
+          : "Pi Durable loop session is not ready.",
+      );
     }
     return this.store;
   }
@@ -113,11 +193,11 @@ class DurableSession {
         await this.start(context, value);
         return;
       }
-      if (this.stopped) {
+      if (this.isInactive()) {
         return;
       }
       await this.ensureReady(context);
-      if (this.stopped) {
+      if (this.isInactive()) {
         return;
       }
       const store = this.requireStore();
@@ -158,11 +238,19 @@ class DurableSession {
       return DurableLoopStore.open(new MemoryStorage(), report);
     }
     const directory = `${file}.loop-durable`;
+    await releasePreviousHolder(directory);
     await mkdir(directory, { recursive: true, mode: 0o700 });
     this.#release = await lock(directory, {
       retries: 0,
       onCompromised: (error) => this.store?.fail(error),
     });
+    const holder = async (): Promise<void> => {
+      this.stopped = true;
+      await this.close();
+    };
+    this.#directory = directory;
+    this.#holder = holder;
+    registerHolder(directory, holder);
     return DurableLoopStore.open(
       await openNodeJsonlStorage(directory, BACKGROUND_CONTEXT, { fsync: true }),
       report,
@@ -171,9 +259,16 @@ class DurableSession {
 
   async close(): Promise<void> {
     const { store } = this;
+    const directory = this.#directory;
+    const holder = this.#holder;
     const release = this.#release;
+    this.#directory = undefined;
+    this.#holder = undefined;
     this.#release = undefined;
     this.store = undefined;
+    if (directory !== undefined && holder !== undefined) {
+      unregisterHolder(directory, holder);
+    }
     try {
       await store?.close();
     } finally {
@@ -185,7 +280,7 @@ class DurableSession {
 export function durableHost(original: LoopExtensionHost): DurableHost {
   const session = new DurableSession();
   original.on("before_agent_start", async (_event, context) => {
-    if (!session.stopped) {
+    if (!session.isInactive()) {
       await session.ensureReady(context);
     }
   });
@@ -219,8 +314,7 @@ export function durableHost(original: LoopExtensionHost): DurableHost {
         original.registerCommand(name, {
           ...definition,
           handler: async (args, context) => {
-            await session.ensureReady(context);
-            session.assertRunning();
+            await session.ensureCommandReady(context);
             await definition.handler(args, context);
           },
         }),
