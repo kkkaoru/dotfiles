@@ -2,7 +2,11 @@
 import { Buffer } from "node:buffer";
 import type { SessionBeforeCompactEvent } from "@earendil-works/pi-coding-agent";
 import { expect, it } from "vitest";
-import { retainedUserRequests, summaryWithoutRequests } from "./context-guard.ts";
+import {
+  isAutomatedUserMessage,
+  retainedUserRequests,
+  summaryWithoutRequests,
+} from "./context-guard.ts";
 
 const PREPARATION: SessionBeforeCompactEvent["preparation"] = {
   firstKeptEntryId: "kept",
@@ -129,4 +133,56 @@ it("retains a valid newest entry even when JSON escaping expands past a tiny bud
   expect(Buffer.byteLength(requests, "utf8")).toBeLessThan(129);
   expect(requests).toMatch(/request middle truncated; see original session/u);
   expect(requests).toMatch(/<retained-user-requests>\n"/u);
+});
+
+it("filters automated tmux, goal, and loop wakeups from both incoming and archived requests", () => {
+  const automated = [
+    "tmux completion batch: 3 tasks finished while Pi was busy (3 succeeded, 0 failed or orphaned).\nEarlier completion details coalesced: 2.",
+    "tmux overdue check-in: 1 task(s) exceeded their estimated duration and have not completed.",
+    "13:26 → 13:26 | cd /tmp && echo hi\nlog: /tmp/a.log\nstatus: /tmp/a.status",
+    "12-09 23:55 → 12-10 00:05 | command_exit=124 | bash run.sh\nlog: /tmp/b.log\nstatus: /tmp/b.status",
+    "14:24 → 14:35 | orphaned | bash run.sh\nlog: /tmp/c.log\nstatus: /tmp/c.status",
+    "[pi-goal-continuation:edc38991-44f8-4d4a-92f2-f0d0b85472bc]\nContinue the goal.",
+    "12-10 13:00 → 13:05 | loop=self-paced\nCheck the render.",
+  ];
+  expect(automated.every((message) => isAutomatedUserMessage(message))).toBe(true);
+  expect(isAutomatedUserMessage("Check the tmux logs and fix the loop bug")).toBe(false);
+
+  const staleArchive = [
+    JSON.stringify(automated[0]),
+    JSON.stringify("Keep this human request"),
+    JSON.stringify(automated[5]),
+    "unparseable-raw-entry",
+  ].join("\n");
+  const requests = retainedUserRequests({
+    ...PREPARATION,
+    previousSummary: `handoff\n\n<retained-user-requests>\n${staleArchive}\n</retained-user-requests>`,
+    messagesToSummarize: [
+      { role: "user", content: automated[2] ?? "", timestamp: 0 },
+      { role: "user", content: automated[6] ?? "", timestamp: 1 },
+      { role: "user", content: "Second human request", timestamp: 2 },
+    ],
+  });
+  expect(requests).toMatch(
+    /"Keep this human request"\nunparseable-raw-entry\n"Second human request"/u,
+  );
+  expect(requests).not.toMatch(/tmux completion batch|pi-goal-continuation|loop=self-paced/u);
+});
+
+it("caps the ledger at 8000 bytes and scales it against the usable window below reserveTokens", () => {
+  const requests = retainedUserRequests(
+    {
+      ...PREPARATION,
+      settings: { enabled: true, reserveTokens: 240_000, keepRecentTokens: 8000 },
+      messagesToSummarize: Array.from({ length: 12 }, (_unused, index) => ({
+        role: "user",
+        content: `request-${String(index)} ${"a".repeat(500)}`,
+        timestamp: index,
+      })),
+    },
+    262_144,
+  );
+  // Usable window is 262_144 - 240_000 = 22_144, so budget is floor(22_144 / 8) = 2768 bytes.
+  expect(Buffer.byteLength(requests, "utf8")).toBeLessThanOrEqual(2768);
+  expect(requests).toMatch(/request-11/u);
 });

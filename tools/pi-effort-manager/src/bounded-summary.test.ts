@@ -360,3 +360,18 @@ it("bounds an emergency handoff in the middle so multibyte history keeps its new
   expect(bounded.startsWith("古古古")).toBe(true);
   expect(boundedEdges("short", 1200)).toBe("short");
 });
+
+it("caps segmented summaries at 8192 UTF-8 bytes even on large context windows", async () => {
+  const complete = vi.fn().mockResolvedValue({
+    ...RESPONSE,
+    content: [{ type: "text", text: "y".repeat(20_000) }],
+  });
+  const result = await summarizeBounded({
+    text: "segment input",
+    contextWindow: 262_144,
+    signal: SIGNAL,
+    complete,
+  });
+  expect(Buffer.byteLength(result.text, "utf8")).toBeLessThanOrEqual(8192);
+  expect(result.text.endsWith(TRUNCATION_MARKER)).toBe(true);
+});

@@ -1,4 +1,5 @@
 // This TypeScript file is executed with Bun.
+import { Buffer } from "node:buffer";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { SessionBeforeCompactEvent } from "@earendil-works/pi-coding-agent";
 import * as piCompaction from "@earendil-works/pi-coding-agent";
@@ -9,6 +10,8 @@ vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => ({
   compact: vi.fn(),
 }));
 import contextGuard, {
+  guardedCompaction,
+  nativeSummaryBudget,
   piCompactionFits,
   type GuardContext,
   type GuardHost,
@@ -79,4 +82,49 @@ it("keeps Pi's single call only while its output cap can hold the summary", () =
   const smallCap = { ...MODEL, contextWindow: 128_000, maxTokens: 8192 };
   expect(piCompactionFits({ ...preparation, tokensBefore: 69_761 }, smallCap)).toBe(false);
   expect(piCompactionFits({ ...preparation, tokensBefore: 40_000 }, smallCap)).toBe(true);
+});
+
+it("bounds runaway native summaries and guides consolidation even without retained user requests", async () => {
+  const compact = vi.mocked(piCompaction.compact).mockResolvedValue({
+    summary: `## Goal\nShip it\n${"progress line\n".repeat(2500)}## Next Steps\nVerify`,
+    firstKeptEntryId: "kept",
+    tokensBefore: 60_000,
+  });
+  try {
+    const deepSeekModel: Model<Api> = { ...MODEL, contextWindow: 262_144, maxTokens: 32_768 };
+    const preparation: SessionBeforeCompactEvent["preparation"] = {
+      ...EVENT.preparation,
+      tokensBefore: 60_000,
+      messagesToSummarize: [
+        {
+          role: "user",
+          content: "[pi-goal-continuation:123]\nContinue the goal.",
+          timestamp: 0,
+        },
+      ],
+      settings: { enabled: true, reserveTokens: 131_072, keepRecentTokens: 20_000 },
+    };
+    const budget = nativeSummaryBudget(preparation, deepSeekModel.contextWindow);
+    expect(budget).toBe(12_000);
+    const result = await guardedCompaction(
+      { ...EVENT, reason: "threshold", preparation },
+      {
+        model: deepSeekModel,
+        modelRegistry: { complete: vi.fn() },
+        ui: { notify: vi.fn() },
+      },
+      "high",
+    );
+    expect(compact.mock.calls[0]?.[4]).toMatch(/under 7200 characters/u);
+    expect(result).toHaveProperty("compaction");
+    if (result !== undefined && "compaction" in result) {
+      expect(Buffer.byteLength(result.compaction.summary, "utf8")).toBeLessThanOrEqual(budget);
+      expect(result.compaction.summary).toMatch(
+        /^## Goal[\s\S]*Summary middle trimmed[\s\S]*Verify$/u,
+      );
+      expect(result.compaction.summary).not.toMatch(/retained-user-requests/u);
+    }
+  } finally {
+    compact.mockReset();
+  }
 });

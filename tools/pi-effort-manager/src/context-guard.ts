@@ -17,8 +17,22 @@ import {
   type SessionBeforeCompactEvent,
   type CompactionResult,
 } from "@earendil-works/pi-coding-agent";
-import { guidedInstructions, summaryInputBudget } from "./bounded-summary.ts";
+import {
+  boundNativeSummary,
+  nativeCompactionInstructions,
+  summaryInputBudget,
+} from "./bounded-summary.ts";
 import { summarizeDurably } from "./durable-summary.ts";
+import {
+  effectiveCompactionWindow,
+  retainedUserRequests,
+  summaryWithoutRequests,
+} from "./request-ledger.ts";
+export {
+  isAutomatedUserMessage,
+  retainedUserRequests,
+  summaryWithoutRequests,
+} from "./request-ledger.ts";
 
 type ThinkingLevel = ReturnType<ExtensionAPI["getThinkingLevel"]>;
 
@@ -48,13 +62,9 @@ const SUMMARY_RESERVE_SHARE = 0.8;
  * ones on an 8192-token cap model used 86-99% of it.
  */
 const SUMMARY_COMPRESSION_RATIO = 4;
-const REQUESTS_START = "<retained-user-requests>";
-const REQUESTS_END = "</retained-user-requests>";
-const REQUESTS_OPEN = `\n\n${REQUESTS_START}\n`;
-const REQUESTS_CLOSE = `\n${REQUESTS_END}`;
-const REQUEST_BUDGET = 20_000;
-const REQUEST_LIMIT = 4000;
-const REQUEST_TRUNCATED = "\n[request middle truncated; see original session]\n";
+const MAX_NATIVE_SUMMARY_BYTES = 12_000;
+const MIN_NATIVE_SUMMARY_BYTES = 2048;
+const NATIVE_SUMMARY_TARGET_RATIO = 0.6;
 /**
  * Pi summarizes a compaction in one request: the retained turns stay out of the input and the output
  * is capped by the compaction reserve, so Pi handles the compaction itself whenever that request
@@ -82,104 +92,17 @@ export function piCompactionFits(
   );
 }
 
-// Codex retains user messages alongside its summary; Pi's hook can only retain them in the summary.
-function ledgerStart(summary: string): number {
-  return summary.endsWith(REQUESTS_CLOSE) ? summary.lastIndexOf(REQUESTS_OPEN) : -1;
-}
-
-export function summaryWithoutRequests(summary: string | undefined): string {
-  const text = (summary ?? "").trimEnd();
-  const start = ledgerStart(text);
-  return (start < 0 ? text : text.slice(0, start)).trimEnd();
-}
-
-function prefixWithinBytes(text: string, limit: number): string {
-  // Iteration keeps surrogate pairs intact, even at a UTF-8 byte boundary.
-  let bytes = 0;
-  let end = 0;
-  for (const character of text) {
-    const next = Buffer.byteLength(character, "utf8");
-    if (bytes + next > limit) {
-      break;
-    }
-    bytes += next;
-    end += character.length;
-  }
-  return text.slice(0, end);
-}
-
-function suffixWithinBytes(text: string, limit: number): string {
-  let bytes = 0;
-  let start = text.length;
-  while (start > 0) {
-    const next = start - ((text.codePointAt(start - 2) ?? 0) > 65_535 ? 2 : 1);
-    const size = Buffer.byteLength(text.slice(next, start), "utf8");
-    if (bytes + size > limit) {
-      break;
-    }
-    bytes += size;
-    start = next;
-  }
-  return text.slice(start);
-}
-
-function clipRequest(text: string, limit: number): string {
-  if (Buffer.byteLength(text, "utf8") <= limit) {
-    return text;
-  }
-  const available = Math.max(0, limit - Buffer.byteLength(REQUEST_TRUNCATED));
-  return (
-    prefixWithinBytes(text, Math.ceil(available / 2)) +
-    REQUEST_TRUNCATED +
-    suffixWithinBytes(text, Math.floor(available / 2))
-  );
-}
-
-export function retainedUserRequests(
+export function nativeSummaryBudget(
   preparation: SessionBeforeCompactEvent["preparation"],
-  contextWindow?: number,
-): string {
-  // UTF-8 bytes conservatively bound Japanese-heavy requests; leave most of small windows for work.
-  const budget =
-    Math.min(REQUEST_BUDGET, Math.floor((contextWindow ?? REQUEST_BUDGET * 8) / 8)) -
-    Buffer.byteLength(REQUESTS_OPEN + REQUESTS_CLOSE);
-  if (budget < 64) {
-    return "";
-  }
-  const previous: string = (preparation.previousSummary ?? "").trimEnd();
-  const start = ledgerStart(previous);
-  const archived: string =
-    start < 0 ? "" : previous.slice(start + REQUESTS_OPEN.length, -REQUESTS_CLOSE.length);
-  const requests: string[] = [
-    ...preparation.messagesToSummarize,
-    ...preparation.turnPrefixMessages,
-  ].flatMap((message) => {
-    if (message.role !== "user") {
-      return [];
-    }
-    const content: string =
-      typeof message.content === "string"
-        ? message.content
-        : message.content
-            .filter((part) => part.type === "text")
-            .map((part) => part.text)
-            .join("\n");
-    const entry = JSON.stringify(clipRequest(content, Math.min(REQUEST_LIMIT, budget - 4)));
-    // Escaped control characters can expand in JSON; shrink only if the entry itself exceeds budget.
-    return [
-      Buffer.byteLength(entry) <= budget
-        ? entry
-        : JSON.stringify(clipRequest(content, Math.floor(budget / 8))),
-    ];
-  });
-  const selected: string[] = [];
-  for (const entry of [...archived.trim().split("\n").filter(Boolean), ...requests].toReversed()) {
-    if (Buffer.byteLength([...selected, entry].join("\n")) > budget) {
-      break;
-    }
-    selected.unshift(entry);
-  }
-  return selected.length === 0 ? "" : `${REQUESTS_OPEN}${selected.join("\n")}${REQUESTS_CLOSE}`;
+  contextWindow: number,
+): number {
+  const threshold: number =
+    effectiveCompactionWindow(preparation.settings.reserveTokens, contextWindow) ?? contextWindow;
+  const remainingTokens: number = Math.max(0, threshold - preparation.settings.keepRecentTokens);
+  return Math.min(
+    MAX_NATIVE_SUMMARY_BYTES,
+    Math.max(MIN_NATIVE_SUMMARY_BYTES, Math.floor(remainingTokens / 4)),
+  );
 }
 
 async function nativeSummary(
@@ -193,15 +116,23 @@ async function nativeSummary(
 ): Promise<CompactionResult | undefined> {
   const { event, context, requests, previousSummary } = options;
   const { model, modelRegistry } = context;
-  if (model === undefined || requests.length === 0) {
+  const hasHistory: boolean =
+    event.preparation.messagesToSummarize.length > 0 ||
+    event.preparation.turnPrefixMessages.length > 0;
+  if (
+    model === undefined ||
+    (requests.length === 0 && previousSummary.length === 0 && !hasHistory)
+  ) {
     return undefined;
   }
+  const maxSummaryBytes: number = nativeSummaryBudget(event.preparation, model.contextWindow);
+  const targetChars: number = Math.floor(maxSummaryBytes * NATIVE_SUMMARY_TARGET_RATIO);
   const result = await compact(
     { ...event.preparation, previousSummary },
     model,
     undefined,
     undefined,
-    guidedInstructions(event.customInstructions),
+    nativeCompactionInstructions(event.customInstructions, targetChars),
     event.signal,
     thinkingLevel,
     async (selectedModel, requestContext, requestOptions) => {
@@ -219,7 +150,7 @@ async function nativeSummary(
       return stream;
     },
   );
-  return { ...result, summary: result.summary + requests };
+  return { ...result, summary: boundNativeSummary(result.summary, maxSummaryBytes) + requests };
 }
 
 function summarySource(event: SessionBeforeCompactEvent, previousSummary: string): string {

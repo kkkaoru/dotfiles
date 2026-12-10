@@ -165,14 +165,19 @@ The native path is used when the reason is not overflow and either:
 
 On the native path the guard calls Pi's own `compact()` with the level Pi is at, which the
 controller has already set to the compaction effort. It previously passed no level, so native
-summaries ran without reasoning; that is fixed. It also appends the abandoned-approaches guideline
-after the person's `/compact` focus, and appends the user-request ledger to the result. When no user
-requests remain to retain, the guard steps aside and Pi's stock compaction runs unchanged, without
-the guideline. Cursor always keeps its own summarizer, which appends the same ledger.
+summaries ran without reasoning; that is fixed. It appends the abandoned-approaches guideline and a
+concise size/consolidation guideline after the person's `/compact` focus, bounds any runaway native
+summary to at most 12,000 UTF-8 bytes (scaled down to a quarter of the remaining headroom above
+`keepRecentTokens`, floor 2,048 bytes, keeping head and tail), and appends the user-request ledger
+to the result. Only when there is no history, prior summary, or retained request to guard does it
+step aside for Pi's stock compaction. Cursor always keeps its own summarizer, which appends the
+same ledger.
 
-The ledger keeps the original user requests separately from the generated summary, as Codex does:
-newest first within 20,000 UTF-8 bytes (an eighth of smaller windows), each request clipped at 4,000
-bytes on code-point boundaries with the omitted middle marked.
+The ledger keeps the original human user requests separately from the generated summary, as Codex
+does: newest first within 8,000 UTF-8 bytes (an eighth of the usable window below `reserveTokens`
+on smaller windows), each request clipped at 4,000 bytes on code-point boundaries with the omitted
+middle marked. Synthetic automated wakeups from extensions (tmux completion/overdue notices, goal
+continuations, and loop ticks) are excluded from both new messages and archived ledgers.
 
 ### Bounded segments
 
@@ -182,8 +187,9 @@ focus are included; the retained-message boundary and file-operation metadata ar
 
 - Input budget: half the context window in UTF-8 bytes, at most 96,000 bytes (a window too small
   for 4,096 bytes cancels).
-- Each segment carries up to a third of that budget of history; the running summary is bounded to a
-  quarter of it, and the prompt asks for at most 1,500 characters including abandoned approaches.
+- Each segment carries up to a third of that budget of history; the running summary is bounded to
+  at most 8,192 UTF-8 bytes (or a quarter of the input budget on smaller windows), and the prompt
+  asks for at most 1,500 characters including abandoned approaches.
 - Output cap: `min(8192, maxTokens, contextWindow / 8)` tokens.
 - Reasoning `low`, prompt caching disabled, a fresh session ID per compaction, provider retries 6.
 - Usage of successful calls is accumulated.
