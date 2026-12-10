@@ -1,10 +1,6 @@
 // This TypeScript file is executed with Bun.
-import { mkdir } from "node:fs/promises";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { MemoryStorage } from "@earendil-works/pi-durable";
-import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
-import { lock } from "proper-lockfile";
 import { changedPart, fingerprint, type Fingerprint, type Part } from "./src/fingerprint.ts";
 import {
   EMPTY_LEDGER,
@@ -17,26 +13,12 @@ import {
 } from "./src/ledger.ts";
 import { withoutCacheMarkers, withoutMessageBreakpoints } from "./src/markers.ts";
 import { wasteText, writesWasted } from "./src/premium.ts";
-import { DurableLedgerStore, retireOversizedSidecars } from "./src/store.ts";
+import { openLedgerSidecar, type OpenedLedger } from "./src/sidecar.ts";
+import { DurableLedgerStore } from "./src/store.ts";
 
 const STATUS_KEY = "prompt-cache";
-const COMMIT_INTERVAL_MS = 60_000;
-const LOCK_OPTIONS = {
-  retries: { factor: 1.5, maxTimeout: 100, minTimeout: 20, retries: 5 },
-};
 
-interface LedgerStore {
-  readonly close: () => Promise<void>;
-  readonly save: (ledger: Ledger) => void;
-}
-
-interface Opened {
-  readonly ledger: Ledger;
-  readonly release: () => Promise<void>;
-  readonly store: LedgerStore;
-}
-
-interface Session extends Opened {
+interface Session extends OpenedLedger {
   ledger: Ledger;
   /** The last request's prefix, so the next one can be compared with it. */
   previous: Fingerprint | undefined;
@@ -48,126 +30,6 @@ interface Session extends Opened {
   warm: boolean;
   /** Whether the provider stopped reading back what it was paid to write, so nothing is marked. */
   stopped: boolean;
-}
-
-/**
- * Serializes transient sidecar reads/writes per directory within the same process so a /reload
- * sees any in-flight commit from the previous copy without holding a session-long lock.
- */
-const QUEUE_KEY: symbol = Symbol.for("dotfiles.prompt-cache.queue");
-
-function queueRegistry(): object {
-  const existing: unknown = Reflect.get(globalThis, QUEUE_KEY);
-  if (existing instanceof Object) {
-    return existing;
-  }
-  const created: object = {};
-  Reflect.set(globalThis, QUEUE_KEY, created);
-  return created;
-}
-
-async function runSerialized<Value>(directory: string, work: () => Promise<Value>): Promise<Value> {
-  const registry: object = queueRegistry();
-  const previous: unknown = Reflect.get(registry, directory);
-  const prior: Promise<unknown> = previous instanceof Promise ? previous : Promise.resolve();
-  const current: Promise<Value> = prior.then(work);
-  const settled: Promise<null> = current.then(
-    () => null,
-    () => null,
-  );
-  Reflect.set(registry, directory, settled);
-  try {
-    return await current;
-  } finally {
-    if (Reflect.get(registry, directory) === settled) {
-      Reflect.deleteProperty(registry, directory);
-    }
-  }
-}
-
-const SILENT_REPORT = (): void => {
-  /* TransientLedgerStore awaits flush() and reports failures once. */
-};
-
-/** Acquires the sidecar lock only for the duration of one read or commit, then releases it. */
-async function withSidecar<Value>(
-  directory: string,
-  action: (store: DurableLedgerStore) => Promise<Value>,
-): Promise<Value> {
-  return runSerialized(directory, async () => {
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    const release = await lock(directory, LOCK_OPTIONS);
-    try {
-      await retireOversizedSidecars(directory);
-      const storage = await openNodeJsonlStorage(directory, BACKGROUND_CONTEXT, { fsync: true });
-      const store = await DurableLedgerStore.open(storage, SILENT_REPORT);
-      try {
-        return await action(store);
-      } finally {
-        await store.close();
-      }
-    } finally {
-      await release();
-    }
-  });
-}
-
-/** Throttled ledger writer that locks the sidecar only while committing, never while idle. */
-class TransientLedgerStore implements LedgerStore {
-  readonly #directory: string;
-  readonly #report: (error: unknown) => void;
-  #pending: Promise<void> = Promise.resolve();
-  #failed = false;
-  #closed = false;
-  #lastCommit = 0;
-  #unsaved: Ledger | undefined;
-
-  constructor(directory: string, report: (error: unknown) => void) {
-    this.#directory = directory;
-    this.#report = report;
-  }
-
-  save(ledger: Ledger): void {
-    if (this.#closed || this.#failed) {
-      return;
-    }
-    this.#unsaved = ledger;
-    if (Date.now() - this.#lastCommit < COMMIT_INTERVAL_MS) {
-      return;
-    }
-    this.#enqueueWrite(ledger);
-  }
-
-  async close(): Promise<void> {
-    if (this.#closed) {
-      return;
-    }
-    const unsaved = this.#unsaved;
-    if (unsaved !== undefined && !this.#failed) {
-      this.#enqueueWrite(unsaved);
-    }
-    this.#closed = true;
-    await this.#pending;
-  }
-
-  #enqueueWrite(ledger: Ledger): void {
-    this.#lastCommit = Date.now();
-    this.#unsaved = undefined;
-    this.#pending = this.#pending
-      .then(async () => {
-        if (this.#failed) {
-          return;
-        }
-        await withSidecar(this.#directory, async (store) => {
-          store.save(ledger);
-          await store.flush();
-        });
-      })
-      .catch((error: unknown) => {
-        this.#failed = true;
-        this.#report(error);
-      });
-  }
 }
 
 interface Usage {
@@ -188,12 +50,19 @@ function reportWith(context: ExtensionContext): (error: unknown) => void {
   };
 }
 
-async function openStore(context: ExtensionContext): Promise<Opened> {
+async function openStore(context: ExtensionContext): Promise<OpenedLedger> {
   const file: string | undefined = context.sessionManager.getSessionFile();
   const report = reportWith(context);
-  const inMemory = async (): Promise<Opened> => {
+  const inMemory = async (): Promise<OpenedLedger> => {
     const store = await DurableLedgerStore.open(new MemoryStorage(), report);
-    return { ledger: EMPTY_LEDGER, release: async () => store.close(), store };
+    return {
+      ledger: EMPTY_LEDGER,
+      release: async () => store.close(),
+      store: {
+        append: (_row, ledger) => store.save(ledger),
+        sync: async (fallback) => fallback,
+      },
+    };
   };
   if (file === undefined) {
     return inMemory();
@@ -201,13 +70,7 @@ async function openStore(context: ExtensionContext): Promise<Opened> {
   // The sidecar stays with the session file, so a resumed session keeps its own hit rate.
   const directory = `${file}.cache-durable`;
   try {
-    const stored = await withSidecar(directory, async (store) => store.restore());
-    const store = new TransientLedgerStore(directory, report);
-    return {
-      ledger: stored ?? EMPTY_LEDGER,
-      release: async () => store.close(),
-      store,
-    };
+    return await openLedgerSidecar(directory, report);
   } catch (error) {
     // Another process holds an incompatible lock, or the sidecar cannot be opened. Keeping the
     // Ledger in memory beats failing every request.
@@ -285,7 +148,7 @@ function measure(active: Session, context: ExtensionContext, message: AssistantM
   const { warm } = active;
   active.warm = row.cached > 0;
   active.ledger = record(active.ledger, row);
-  active.store.save(active.ledger);
+  active.store.append(row, active.ledger);
   context.ui.setStatus(STATUS_KEY, statusText(active.ledger));
   if (active.stopped) {
     return;
@@ -355,6 +218,7 @@ export default function promptCacheExtension(pi: ExtensionAPI): void {
     description: "Show this session's prompt cache hit rate and the prompts that were recomputed",
     handler: async (_args, context) => {
       const active = await ensure(context);
+      active.ledger = await active.store.sync(active.ledger);
       const lines = renderLedger(active.ledger);
       if (active.stopped) {
         lines.push(
