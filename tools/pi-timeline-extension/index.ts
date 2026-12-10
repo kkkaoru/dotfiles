@@ -1,14 +1,11 @@
 // This TypeScript file is executed with Bun.
-import { mkdir } from "node:fs/promises";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ExtensionAPI, ExtensionContext, ThemeColor } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
 import { MemoryStorage } from "@earendil-works/pi-durable";
-import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
-import { lock } from "proper-lockfile";
 import { adoption, ageOf, checkpoint, everyTick, NUDGE_TYPE } from "./src/keepalive.ts";
 import { fitting } from "./src/fit.ts";
-import { DurableTimelineStore, lastWrite } from "./src/store.ts";
+import { openTimelineSidecar, type OpenedSidecar } from "./src/sidecar.ts";
+import { DurableTimelineStore } from "./src/store.ts";
 import { plamoDisplayFromSettings } from "./src/live.ts";
 import type { TranslatedTimeline } from "./src/translate.ts";
 import { renderTimeline, type Colour, type Role } from "./src/render.ts";
@@ -35,14 +32,7 @@ function colourOf(context: ExtensionContext): Colour {
   return (role, text) => context.ui.theme.fg(TOKEN[role], text);
 }
 
-/** A store and when its sidecar last changed, which is what the head's age is measured from. */
-interface Opened {
-  readonly release: (() => Promise<void>) | undefined;
-  readonly store: DurableTimelineStore;
-  readonly updatedAt: number | undefined;
-}
-
-interface Session extends Opened {
+interface Session extends OpenedSidecar {
   /** Every plan of this session, and which one the widget shows. */
   board: Board;
   /** The active tree as last painted, so a repaint of the age alone need not translate it again. */
@@ -54,94 +44,33 @@ interface Session extends Opened {
   updatedAt: number;
 }
 
-interface Holder {
-  readonly release: () => Promise<void>;
-  readonly store: DurableTimelineStore;
-  refs: number;
-}
-
-/**
- * The open sidecars live on globalThis: /reload evaluates this module again while the previous copy
- * still holds the lock, so a second lock would fail and the tree would stop being shown.
- */
-const HELD_KEY = Symbol.for("dotfiles.timeline.held");
-
-function held(): Map<string, Holder> {
-  const shared = globalThis as typeof globalThis & { [HELD_KEY]?: Map<string, Holder> };
-  shared[HELD_KEY] ??= new Map<string, Holder>();
-  return shared[HELD_KEY];
-}
-
-async function releaseHeld(entry: Holder, directory: string): Promise<void> {
-  entry.refs -= 1;
-  if (entry.refs > 0) {
-    return;
-  }
-  held().delete(directory);
-  try {
-    await entry.store.close();
-  } finally {
-    await entry.release();
-  }
-}
-
-async function reuse(directory: string, entry: Holder): Promise<Opened> {
-  entry.refs += 1;
-  return {
-    release: async () => releaseHeld(entry, directory),
-    store: entry.store,
-    updatedAt: await lastWrite(directory),
-  };
-}
-
 function reportWith(context: ExtensionContext): (error: unknown) => void {
   return (error): void => {
     context.ui.notify(`Timeline storage stopped: ${String(error)}`, "error");
   };
 }
 
-/** Open the sidecar this session keeps its tree in, and hold its lock for as long as it is used. */
-async function openSidecar(directory: string, report: (error: unknown) => void): Promise<Opened> {
-  let release: (() => Promise<void>) | undefined = undefined;
-  try {
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    release = await lock(directory, { retries: 0 });
-    const storage = await openNodeJsonlStorage(directory, BACKGROUND_CONTEXT, { fsync: true });
-    const store = await DurableTimelineStore.open(storage, report);
-    const entry: Holder = { refs: 1, release, store };
-    held().set(directory, entry);
-    return {
-      release: async () => releaseHeld(entry, directory),
-      store,
-      updatedAt: await lastWrite(directory),
-    };
-  } catch (error) {
-    // Release a lock we took so a later session can open the sidecar.
-    await release?.();
-    throw error;
-  }
-}
-
-async function openStore(context: ExtensionContext): Promise<Opened> {
+async function openStore(context: ExtensionContext): Promise<OpenedSidecar> {
   const file: string | undefined = context.sessionManager.getSessionFile();
   const report = reportWith(context);
-  const inMemory = async (): Promise<Opened> => {
+  const inMemory = async (): Promise<OpenedSidecar> => {
     const store = await DurableTimelineStore.open(new MemoryStorage(), report);
-    return { release: async () => store.close(), store, updatedAt: undefined };
+    return {
+      board: EMPTY_BOARD,
+      release: async () => store.close(),
+      store,
+      updatedAt: undefined,
+    };
   };
   if (file === undefined) {
     return inMemory();
   }
   // The sidecar stays with the session file, so a resumed session finds its own tree.
   const directory = `${file}.timeline-durable`;
-  const shared = held().get(directory);
-  if (shared !== undefined) {
-    return reuse(directory, shared);
-  }
   try {
-    return await openSidecar(directory, report);
+    return await openTimelineSidecar(directory, report);
   } catch (error) {
-    // Another pi holds this session's sidecar, or it cannot be opened: a tree in memory beats none.
+    // Another process holds an incompatible lock, or it cannot be opened: a tree in memory beats none.
     context.ui.notify(
       `Timeline: this session's tree stays in memory (${String(error)}).`,
       "warning",
@@ -171,17 +100,14 @@ function storeSession(): Store {
   const close = async (): Promise<void> => {
     const closing = session;
     session = undefined;
-    await closing?.release?.();
+    await closing?.release();
   };
 
   const open = async (context: ExtensionContext): Promise<Session> => {
     const opened = await openStore(context);
-    const stored: Board | undefined = await opened.store.restore();
-    const board: Board = stored ?? EMPTY_BOARD;
     return {
       ...opened,
-      board,
-      shown: activeTree(board),
+      shown: activeTree(opened.board),
       steps: 0,
       asked: false,
       updatedAt: opened.updatedAt ?? Date.now(),
