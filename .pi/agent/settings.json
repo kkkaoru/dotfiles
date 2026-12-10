@@ -11,11 +11,11 @@
     "keepRecentTokens": 12000,
     "modelOverrides": {
       "cloudflare-ai-gateway/workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017": {
-        "reserveTokens": 196608,
+        "reserveTokens": 131072,
         "keepRecentTokens": 20000
       },
       "cloudflare-workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017": {
-        "reserveTokens": 196608,
+        "reserveTokens": 131072,
         "keepRecentTokens": 20000
       },
       "amazon-bedrock/global.amazon.ergo-1.0": {
