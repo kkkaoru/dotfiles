@@ -58,7 +58,14 @@ async function openStore(context: ExtensionContext): Promise<OpenedSidecar> {
     return {
       board: EMPTY_BOARD,
       release: async () => store.close(),
-      store,
+      store: {
+        sync: async (fallback) => ({ board: fallback, updatedAt: undefined }),
+        update: async (fallback, transform) => {
+          const next: Board = transform(fallback);
+          store.save(next);
+          return { board: next, updatedAt: undefined };
+        },
+      },
       updatedAt: undefined,
     };
   };
@@ -210,14 +217,14 @@ function registerTimelineTool(
     parameters,
     async execute(_toolCallId, params, _signal, _onUpdate, context) {
       const active = await store.ensure(context);
-      const next: Board = apply(active.board, params);
+      const previous: Board = active.board;
       // The call is the checkpoint itself, and only a real change moves the tree's age.
       active.steps = 0;
-      if (next !== active.board) {
-        active.board = next;
-        active.updatedAt = Date.now();
+      const updated = await active.store.update(previous, (current) => apply(current, params));
+      if (updated.board !== previous) {
+        active.board = updated.board;
+        active.updatedAt = updated.updatedAt ?? Date.now();
       }
-      active.store.save(active.board);
       show(context, active);
       const timeline = activeTree(active.board);
       return {
@@ -260,6 +267,9 @@ export default function timelineExtension(pi: ExtensionAPI, options: Options = {
     description: "Show this session's task tree and its progress",
     handler: async (_args, context) => {
       const active = await store.ensure(context);
+      const synced = await active.store.sync(active.board);
+      active.board = synced.board;
+      active.updatedAt = synced.updatedAt ?? active.updatedAt;
       draw(context, active);
       context.ui.notify(boardText(active.board), "info");
     },

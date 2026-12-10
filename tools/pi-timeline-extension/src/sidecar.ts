@@ -6,9 +6,17 @@ import { lock } from "proper-lockfile";
 import { DurableTimelineStore, lastWrite } from "./store.ts";
 import { EMPTY_BOARD, type Board } from "./tree.ts";
 
+export interface BoardSnapshot {
+  readonly board: Board;
+  readonly updatedAt: number | undefined;
+}
+
 export interface TimelineStore {
-  readonly close: () => Promise<void>;
-  readonly save: (board: Board) => void;
+  readonly sync: (fallback: Board) => Promise<BoardSnapshot>;
+  readonly update: (
+    fallback: Board,
+    transform: (current: Board) => Board,
+  ) => Promise<BoardSnapshot>;
 }
 
 export interface OpenedSidecar {
@@ -20,6 +28,10 @@ export interface OpenedSidecar {
 
 const LOCK_OPTIONS = {
   retries: { factor: 1.5, maxTimeout: 100, minTimeout: 20, retries: 5 },
+};
+
+const SILENT_REPORT = (): void => {
+  /* TransientTimelineStore awaits flush() and reports failures once. */
 };
 
 /**
@@ -57,10 +69,6 @@ async function runSerialized<Value>(directory: string, work: () => Promise<Value
   }
 }
 
-const SILENT_REPORT = (): void => {
-  /* TransientTimelineStore awaits flush() and reports failures once. */
-};
-
 /** Acquires the sidecar lock only for the duration of one read or commit, then releases it. */
 async function withSidecar<Value>(
   directory: string,
@@ -83,11 +91,10 @@ async function withSidecar<Value>(
   });
 }
 
-/** Timeline writer that locks the sidecar only while committing, never while idle. */
+/** Timeline store that locks the sidecar only while reading/committing, never while idle. */
 class TransientTimelineStore implements TimelineStore {
   readonly #directory: string;
   readonly #report: (error: unknown) => void;
-  #pending: Promise<void> = Promise.resolve();
   #failed = false;
   #closed = false;
 
@@ -96,30 +103,57 @@ class TransientTimelineStore implements TimelineStore {
     this.#report = report;
   }
 
-  save(board: Board): void {
+  async sync(fallback: Board): Promise<BoardSnapshot> {
     if (this.#closed || this.#failed) {
-      return;
+      return { board: fallback, updatedAt: undefined };
     }
-    const snapshot: Board = globalThis.structuredClone(board);
-    this.#pending = this.#pending
-      .then(async () => {
-        if (this.#failed) {
-          return;
-        }
-        await withSidecar(this.#directory, async (store) => {
-          store.save(snapshot);
+    try {
+      return await withSidecar(this.#directory, async (store) => ({
+        board: (await store.restore()) ?? fallback,
+        updatedAt: await lastWrite(this.#directory),
+      }));
+    } catch (error) {
+      this.#failed = true;
+      this.#report(error);
+      return { board: fallback, updatedAt: undefined };
+    }
+  }
+
+  async update(fallback: Board, transform: (current: Board) => Board): Promise<BoardSnapshot> {
+    if (this.#closed || this.#failed) {
+      return { board: transform(fallback), updatedAt: undefined };
+    }
+    const failure: { error: unknown; raised: boolean } = { error: undefined, raised: false };
+    try {
+      return await withSidecar(this.#directory, async (store) => {
+        const current: Board = (await store.restore()) ?? fallback;
+        const next: Board = ((): Board => {
+          try {
+            return transform(current);
+          } catch (error) {
+            failure.raised = true;
+            failure.error = error;
+            throw error;
+          }
+        })();
+        if (next !== current) {
+          store.save(globalThis.structuredClone(next));
           await store.flush();
-        });
-      })
-      .catch((error: unknown) => {
-        this.#failed = true;
-        this.#report(error);
+        }
+        return { board: next, updatedAt: await lastWrite(this.#directory) };
       });
+    } catch (error) {
+      if (failure.raised) {
+        throw failure.error;
+      }
+      this.#failed = true;
+      this.#report(error);
+      return { board: transform(fallback), updatedAt: undefined };
+    }
   }
 
   async close(): Promise<void> {
     this.#closed = true;
-    await this.#pending;
   }
 }
 
