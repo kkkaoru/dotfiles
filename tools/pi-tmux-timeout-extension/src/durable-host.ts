@@ -25,6 +25,7 @@ class DurableSession {
   #release: (() => Promise<void>) | undefined;
   #ready: Promise<void> | undefined;
   #stopping: Promise<void> | undefined;
+  #lastContext: CompletionDeliveryContext | undefined;
   startHandler: Parameters<TmuxExtensionHost["on"]>[1] | undefined;
   shutdownHandler: Parameters<TmuxExtensionHost["on"]>[1] | undefined;
   stopped = false;
@@ -45,6 +46,7 @@ class DurableSession {
 
   async ensureReady(context: CompletionDeliveryContext, event?: unknown): Promise<void> {
     this.assertRunning();
+    this.#lastContext = context;
     this.#ready ??= this.#initialize(context, event);
     return this.#ready;
   }
@@ -59,6 +61,12 @@ class DurableSession {
     await this.ensureReady(context);
     this.assertRunning();
     return this.requireState();
+  }
+
+  async ensureToolReady(): Promise<void> {
+    if ((this.#lockHeld || this.#yielded) && this.#lastContext !== undefined && !this.stopped) {
+      await this.ensureCommandReady(this.#lastContext);
+    }
   }
 
   async #yieldOwnership(): Promise<void> {
@@ -319,6 +327,12 @@ export function durableTmuxHost(original: TmuxExtensionHost): TmuxExtensionHost 
             await state.flush();
           }
         },
+      }),
+    registerTool: (definition) =>
+      original.registerTool({
+        ...definition,
+        execute: async (id, params, signal) =>
+          session.ensureToolReady().then(async () => definition.execute(id, params, signal)),
       }),
     on: (event, handler) => original.on(event, session.wrap(event, handler)),
   };

@@ -3,7 +3,13 @@ import { mkdir } from "node:fs/promises";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
-import type { LoopExtensionHost } from "../index.ts";
+import type {
+  LoopCompleteToolDefinition,
+  LoopExtensionHost,
+  LoopToolDefinition,
+  LoopWakeupToolDefinition,
+} from "../index.ts";
+import type { StartLoopToolDefinition } from "./agent-start.ts";
 import type { LoopContext } from "./contracts.ts";
 import { DurableLoopStore } from "./durable-store.ts";
 import { acquireDirectoryLease, isLockHeldError } from "./lock-lease.ts";
@@ -15,40 +21,8 @@ interface DurableHost {
   readonly scheduler: Scheduler;
 }
 
-const ACTIVE_HOLDERS_KEY: symbol = Symbol.for("dotfiles.loop.active-holders");
 const LOCK_HELD_WARNING =
   "Pi Durable loop unavailable: another Pi process holds this session lock. Close the other session and run /reload or /loop to take over." satisfies string;
-
-function holderRegistry(): object {
-  const existing: unknown = Reflect.get(globalThis, ACTIVE_HOLDERS_KEY);
-  if (existing instanceof Object) {
-    return existing;
-  }
-  const created: object = {};
-  Reflect.set(globalThis, ACTIVE_HOLDERS_KEY, created);
-  return created;
-}
-
-async function releasePreviousHolder(directory: string): Promise<void> {
-  const registry: object = holderRegistry();
-  const previous: unknown = Reflect.get(registry, directory);
-  if (typeof previous !== "function") {
-    return;
-  }
-  Reflect.deleteProperty(registry, directory);
-  await Promise.resolve(Reflect.apply(previous, undefined, []));
-}
-
-function registerHolder(directory: string, close: () => Promise<void>): void {
-  Reflect.set(holderRegistry(), directory, close);
-}
-
-function unregisterHolder(directory: string, close: () => Promise<void>): void {
-  const registry: object = holderRegistry();
-  if (Reflect.get(registry, directory) === close) {
-    Reflect.deleteProperty(registry, directory);
-  }
-}
 
 function restoredContext(context: LoopContext, state: LoopRuntimeState | undefined): LoopContext {
   const entries =
@@ -65,8 +39,6 @@ function restoredContext(context: LoopContext, state: LoopRuntimeState | undefin
 
 class DurableSession {
   store: DurableLoopStore | undefined;
-  #directory: string | undefined;
-  #holder: (() => Promise<void>) | undefined;
   #release: (() => Promise<void>) | undefined;
   #ready: Promise<void> | undefined;
   #stopping: Promise<void> | undefined;
@@ -272,21 +244,17 @@ class DurableSession {
       return DurableLoopStore.open(new MemoryStorage(), report);
     }
     const directory = `${file}.loop-durable`;
-    await releasePreviousHolder(directory);
     await mkdir(directory, { recursive: true, mode: 0o700 });
     const lease = await acquireDirectoryLease({
       directory,
       onCompromised: (error) => this.store?.fail(error),
+      onReplace: async () => {
+        this.stopped = true;
+        await this.close();
+      },
       onYield: async () => this.#yieldOwnership(),
     });
     this.#release = lease.release;
-    const holder = async (): Promise<void> => {
-      this.stopped = true;
-      await this.close();
-    };
-    this.#directory = directory;
-    this.#holder = holder;
-    registerHolder(directory, holder);
     return DurableLoopStore.open(
       await openNodeJsonlStorage(directory, BACKGROUND_CONTEXT, { fsync: true }),
       report,
@@ -295,22 +263,46 @@ class DurableSession {
 
   async close(): Promise<void> {
     const { store } = this;
-    const directory = this.#directory;
-    const holder = this.#holder;
     const release = this.#release;
-    this.#directory = undefined;
-    this.#holder = undefined;
     this.#release = undefined;
     this.store = undefined;
-    if (directory !== undefined && holder !== undefined) {
-      unregisterHolder(directory, holder);
-    }
     try {
       await store?.close();
     } finally {
       await release?.();
     }
   }
+}
+
+function wrapTool(definition: LoopToolDefinition, session: DurableSession): LoopToolDefinition {
+  if (definition.name === "loop_wakeup") {
+    const wrapped: LoopWakeupToolDefinition = {
+      ...definition,
+      execute: async (id, params, signal, onUpdate, context) => {
+        await session.ensureCommandReady(context);
+        return definition.execute(id, params, signal, onUpdate, context);
+      },
+    };
+    return wrapped;
+  }
+  if (definition.name === "loop_complete") {
+    const wrapped: LoopCompleteToolDefinition = {
+      ...definition,
+      execute: async (id, params, signal, onUpdate, context) => {
+        await session.ensureCommandReady(context);
+        return definition.execute(id, params, signal, onUpdate, context);
+      },
+    };
+    return wrapped;
+  }
+  const wrapped: StartLoopToolDefinition = {
+    ...definition,
+    execute: async (id, params, signal, onUpdate, context) => {
+      await session.ensureCommandReady(context);
+      return definition.execute(id, params, signal, onUpdate, context);
+    },
+  };
+  return wrapped;
 }
 
 export function durableHost(original: LoopExtensionHost): DurableHost {
@@ -352,6 +344,7 @@ export function durableHost(original: LoopExtensionHost): DurableHost {
             await definition.handler(args, context);
           },
         }),
+      registerTool: (definition) => original.registerTool(wrapTool(definition, session)),
       on: (event, handler) => original.on(event, session.wrap(event, handler)),
     },
   };

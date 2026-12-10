@@ -3,11 +3,13 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { lock } from "proper-lockfile";
+import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
 import type { TmuxExtensionHost } from "../index.ts";
 import type { CompletionDeliveryContext } from "./delivery.ts";
 import { durableTmuxHost } from "./durable-host.ts";
 import { acquireDirectoryLease, isLockHeldError } from "./lock-lease.ts";
+import { createTmuxLaunch } from "./tmux.ts";
 
 const directories: string[] = [];
 
@@ -137,6 +139,71 @@ it("yields durable tmux ownership on external takeover claim and reclaims it on 
   await handlers.get("agent_start")?.({}, context);
   await expect(host.flush?.()).resolves.toBeUndefined();
   expect(context.ui.notify).not.toHaveBeenCalled();
+  await handlers.get("session_shutdown")?.({}, context);
+});
+
+it("reclaims durable tmux ownership when a registered tool runs after yielding", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "pi-tmux-tool-reclaim-"));
+  directories.push(root);
+  const file = path.join(root, "session.jsonl");
+  const handlers = new Map<
+    string,
+    (event: unknown, context?: CompletionDeliveryContext) => unknown
+  >();
+  const original: TmuxExtensionHost = {
+    appendEntry: vi.fn(),
+    exec: vi.fn(async () => ({ code: 0, stderr: "", stdout: "" })),
+    on: (name, handler) => {
+      handlers.set(name, handler);
+    },
+    registerCommand: vi.fn(),
+    registerTool: vi.fn(),
+    sendUserMessage: vi.fn(),
+  };
+  const host = durableTmuxHost(original);
+  host.on("session_start", vi.fn());
+  host.on("session_shutdown", vi.fn());
+  const launch = createTmuxLaunch({
+    command: "echo ok",
+    id: 1,
+    namespace: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  });
+  const content: readonly [{ readonly text: string; readonly type: "text" }] = [
+    { text: "ok", type: "text" },
+  ];
+  const toolExecute = vi.fn(async () => ({
+    content,
+    details: launch,
+  }));
+  host.registerTool({
+    description: "test",
+    executionMode: "parallel",
+    execute: toolExecute,
+    label: "Test",
+    name: "tmux_exec",
+    parameters: Type.Object({}),
+    promptGuidelines: [],
+    promptSnippet: "test",
+  });
+  const context: CompletionDeliveryContext = {
+    isIdle: () => true,
+    sessionManager: {
+      getEntries: () => [],
+      getSessionFile: () => file,
+      getSessionId: () => "owner",
+    },
+    ui: { notify: vi.fn(), setStatus: vi.fn() },
+  };
+  await handlers.get("session_start")?.({}, context);
+  const rival = await acquireDirectoryLease({
+    directory: `${file}.tmux-durable`,
+    onCompromised: vi.fn(),
+    onYield: async () => rival.release(),
+  });
+  const registeredTool = vi.mocked(original.registerTool).mock.calls[0]?.[0];
+  await registeredTool?.execute("id", {}, undefined);
+  expect(toolExecute).toHaveBeenCalledOnce();
+  await expect(host.flush?.()).resolves.toBeUndefined();
   await handlers.get("session_shutdown")?.({}, context);
 });
 
