@@ -163,6 +163,31 @@ it("preserves original instructions and user requests when projecting overdue ev
   expect(messages).toHaveLength(2);
 });
 
+it("attaches overdue evidence inside a trailing toolResult without injecting a synthetic user turn", () => {
+  const delivery = new CompletionDelivery({ sendUserMessage: vi.fn() });
+  delivery.setContext({ isIdle: () => false, ui: { notify: vi.fn(), setStatus: vi.fn() } });
+  delivery.overdue([createTmuxLaunch({ command: "review", id: 1, namespace: "a".repeat(32) })]);
+  const toolResult = {
+    role: "toolResult",
+    toolCallId: "call-1",
+    toolName: "bash",
+    content: [{ type: "text", text: "exit 0" }],
+    isError: false,
+  };
+  const messages = [{ role: "user", content: "Run check" }, toolResult];
+  const result = delivery.injectOverdue({ messages });
+  expect(result?.messages).toHaveLength(2);
+  expect(result?.messages[1]).toMatchObject({
+    role: "toolResult",
+    toolCallId: "call-1",
+    content: [
+      { type: "text", text: "exit 0" },
+      { type: "text", text: expect.stringMatching(/tmux overdue check-in: 1 task/u) },
+    ],
+  });
+  expect(toolResult.content).toHaveLength(1);
+});
+
 it("reports an error to the agent when a completed job's log hit the cap", () => {
   const directory: string = mkdtempSync(path.join(tmpdir(), "pi-tmux-cap-"));
   writeFileSync(path.join(directory, "log-truncated"), "");

@@ -27,6 +27,34 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+function isToolResultWithContent(
+  value: unknown,
+): value is Record<string, unknown> & { readonly content: readonly unknown[] } {
+  return isRecord(value) && value["role"] === "toolResult" && Array.isArray(value["content"]);
+}
+
+export function appendOverdueMessage(messages: readonly unknown[], notice: string): unknown[] {
+  const last: unknown = messages.at(-1);
+  if (isToolResultWithContent(last)) {
+    return [
+      ...messages.slice(0, -1),
+      {
+        ...last,
+        content: [...last.content, { type: "text", text: `\n\n${notice}` }],
+      },
+    ];
+  }
+  return [
+    ...messages,
+    {
+      // A user message stays out of the leading prompt whose bytes the provider caches.
+      role: "user",
+      content: notice,
+      timestamp: Date.now(),
+    },
+  ];
+}
+
 export function inspectedLogPath(event: unknown): string | undefined {
   if (
     !isRecord(event) ||

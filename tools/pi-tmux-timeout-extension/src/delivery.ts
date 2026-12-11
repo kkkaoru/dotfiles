@@ -1,6 +1,11 @@
 // This TypeScript file is executed with Bun.
 import { formatLocalTimestamp } from "./policy.ts";
-import { completionIdentity, inspectedLogPath, overduePrompt } from "./overdue-inspection.ts";
+import {
+  appendOverdueMessage,
+  completionIdentity,
+  inspectedLogPath,
+  overduePrompt,
+} from "./overdue-inspection.ts";
 import { logCapNotice } from "./log-cap.ts";
 import type { TmuxLaunch } from "./tmux.ts";
 import type { Completion } from "./waiter.ts";
@@ -161,18 +166,7 @@ export class CompletionDelivery {
     overdue.map((launch: TmuxLaunch): Map<string, TmuxLaunch> =>
       this.#pendingOverdue.set(launch.completionChannel, launch),
     );
-    return {
-      messages: [
-        ...messages,
-        {
-          // A user message stays out of the leading prompt whose bytes the provider caches.
-          // A system message would be hoisted there and change the prefix.
-          role: "user",
-          content: overduePrompt(overdue),
-          timestamp: Date.now(),
-        },
-      ],
-    };
+    return { messages: appendOverdueMessage(messages, overduePrompt(overdue)) };
   }
 
   inspectedLog(event: unknown): readonly TmuxLaunch[] {
