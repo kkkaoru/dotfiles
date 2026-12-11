@@ -46,11 +46,17 @@
     "light": "One Light",
     "dark": "Dracula",
   },
+  "markdown_preview": {
+    "limit_content_width": false,
+  },
   "code_actions_on_format": {
     "source.organizeImports.biome": true,
     "source.fixAll.biome": true,
   },
   "languages": {
+    "Markdown": {
+      "soft_wrap": "none",
+    },
     "HTML": {
       "formatter": { "language_server": { "name": "biome" } },
       "code_actions_on_format": {
