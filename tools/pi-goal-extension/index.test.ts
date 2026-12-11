@@ -526,3 +526,40 @@ it("refreshes goal state between tool rounds without freezing prompts or changin
   ).toBe(false);
   expect(messages).toHaveLength(2);
 });
+
+it("attaches goal guidance inside a trailing toolResult without injecting a synthetic user turn", async () => {
+  const h: Harness = harness();
+  await h.call("session_start", {});
+  await h.command("Finish the audit");
+  const originalToolResult = {
+    role: "toolResult",
+    toolCallId: "call-1",
+    toolName: "bash",
+    content: [{ type: "text", text: "ok" }],
+    isError: false,
+    timestamp: 2,
+  };
+  const messages = [
+    { role: "user", content: "Run check", timestamp: 1 },
+    originalToolResult,
+  ];
+  const projected: unknown = await h.call("context_with_system", { messages });
+  const projectedMessages = field(projected, "messages");
+  expect(projectedMessages).toHaveLength(2);
+  expect(projectedMessages).toMatchObject([
+    messages[0],
+    {
+      role: "toolResult",
+      toolCallId: "call-1",
+      content: [
+        { type: "text", text: "ok" },
+        {
+          type: "text",
+          text: expect.stringMatching(/Finish the audit/u),
+        },
+      ],
+    },
+  ]);
+  expect(originalToolResult.content).toHaveLength(1);
+  await h.call("session_shutdown", {});
+});

@@ -254,21 +254,37 @@ export default function goalExtension(pi: GoalExtensionHost): void {
       : { action: "handled" };
   });
   // A system message here is hoisted into the leading prompt, so a changed goal state
-  // would rewrite the provider's prompt prefix and drop its cache. Ride at the tail instead.
+  // would rewrite the provider's prompt prefix and drop its cache. Ride at the tail instead:
+  // attach inside a trailing toolResult to preserve assistant -> tool -> assistant turn
+  // structure (avoiding synthetic user turns mid-tool-loop that destabilize reasoning models).
   pi.on("context_with_system", (event) => {
     const guidance: string = goalGuidance(state.runtime?.state ?? null);
-    return guidance.length === 0
-      ? undefined
-      : {
-          messages: [
-            ...event.messages,
-            {
-              role: "user",
-              content: guidance,
-              timestamp: Date.now(),
-            },
-          ],
-        };
+    if (guidance.length === 0) return undefined;
+    const last = event.messages.at(-1);
+    if (last !== undefined && last.role === "toolResult") {
+      return {
+        messages: [
+          ...event.messages.slice(0, -1),
+          {
+            ...last,
+            content: [
+              ...last.content,
+              { type: "text", text: `\n\n${guidance}` },
+            ],
+          },
+        ],
+      };
+    }
+    return {
+      messages: [
+        ...event.messages,
+        {
+          role: "user",
+          content: guidance,
+          timestamp: Date.now(),
+        },
+      ],
+    };
   });
   pi.on("agent_start", () => state.runtime?.begin());
   pi.on("message_end", (event) =>
