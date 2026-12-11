@@ -83,8 +83,10 @@ export function piCompactionFits(
 ): boolean {
   const { tokensBefore, settings } = preparation;
   const reservedShare = Math.floor(SUMMARY_RESERVE_SHARE * settings.reserveTokens);
-  const outputCap = maxTokens > 0 ? Math.min(reservedShare, maxTokens) : reservedShare;
-  const outputTokens = Math.max(settings.reserveTokens, maxTokens);
+  // Catalogs that set maxTokens >= contextWindow clamp output to remaining context, not a fixed reservation.
+  const declaredOutput = maxTokens > 0 && maxTokens < contextWindow ? maxTokens : 0;
+  const outputCap = declaredOutput > 0 ? Math.min(reservedShare, declaredOutput) : reservedShare;
+  const outputTokens = Math.max(settings.reserveTokens, declaredOutput);
   const historyTokens = tokensBefore - settings.keepRecentTokens;
   return (
     historyTokens <= SUMMARY_COMPRESSION_RATIO * outputCap &&

@@ -1,7 +1,12 @@
 // This TypeScript file is executed with Bun.
 import { Buffer } from "node:buffer";
 import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
-import { recoveryNotice, selectRecoverySource, type RecoverySource } from "./recovery-source.ts";
+import {
+  recoveryNotice,
+  selectRecoverySource,
+  stripEmergencyNotices,
+  type RecoverySource,
+} from "./recovery-source.ts";
 
 export interface SummaryRequest {
   readonly text: string;
@@ -250,8 +255,9 @@ export function boundNativeSummary(summary: string, maxBytes: number): string {
 function emergencySummary(source: RecoverySource, budget: number): SummaryResult {
   const notice: string = recoveryNotice(source.omittedCodeUnits);
   const maxBytes: number = segmentSummaryBudget(budget);
+  const body: string = stripEmergencyNotices(source.text);
   const text: string = boundedEdges(
-    source.text,
+    body,
     Math.max(0, maxBytes - Buffer.byteLength(notice, "utf8") - 2),
   );
   return { text: `${notice}\n\n${text}`, usage: emptyUsage() };

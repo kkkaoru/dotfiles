@@ -82,6 +82,14 @@ it("keeps Pi's single call only while its output cap can hold the summary", () =
   const smallCap = { ...MODEL, contextWindow: 128_000, maxTokens: 8192 };
   expect(piCompactionFits({ ...preparation, tokensBefore: 69_761 }, smallCap)).toBe(false);
   expect(piCompactionFits({ ...preparation, tokensBefore: 40_000 }, smallCap)).toBe(true);
+  // Catalogs with maxTokens >= contextWindow clamp output to remaining context instead of failing fit checks.
+  const windowShared = { ...MODEL, contextWindow: 262_144, maxTokens: 1_048_576 };
+  const deepSeekPrep = {
+    ...EVENT.preparation,
+    tokensBefore: 131_500,
+    settings: { enabled: true, reserveTokens: 131_072, keepRecentTokens: 20_000 },
+  };
+  expect(piCompactionFits(deepSeekPrep, windowShared)).toBe(true);
 });
 
 it("bounds runaway native summaries and guides consolidation even without retained user requests", async () => {

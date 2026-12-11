@@ -23,6 +23,13 @@ export function selectRecoverySource(text: string, chunkSize: number): RecoveryS
   };
 }
 
+const STACKED_RECOVERY_NOTICE =
+  /^(?:Emergency recovery compaction: \d+ UTF-16 code units of historical middle were omitted from the summary input\. The original session history is preserved\. Verify missing requirements and decisions from that history before acting on them\.\s*)+/u;
+
+export function stripEmergencyNotices(text: string): string {
+  return text.replace(STACKED_RECOVERY_NOTICE, "");
+}
+
 export function recoveryNotice(omittedCodeUnits: number): string {
   return `Emergency recovery compaction: ${String(omittedCodeUnits)} UTF-16 code units of historical middle were omitted from the summary input. The original session history is preserved. Verify missing requirements and decisions from that history before acting on them.`;
 }

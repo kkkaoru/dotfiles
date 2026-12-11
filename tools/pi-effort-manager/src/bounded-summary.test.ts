@@ -375,3 +375,21 @@ it("caps segmented summaries at 8192 UTF-8 bytes even on large context windows",
   expect(Buffer.byteLength(result.text, "utf8")).toBeLessThanOrEqual(8192);
   expect(result.text.endsWith(TRUNCATION_MARKER)).toBe(true);
 });
+
+it("strips prior emergency recovery notices instead of stacking identical paragraphs", async () => {
+  const complete = vi.fn();
+  const stackedInput = [
+    "Emergency recovery compaction: 75759 UTF-16 code units of historical middle were omitted from the summary input. The original session history is preserved. Verify missing requirements and decisions from that history before acting on them.",
+    "Emergency recovery compaction: 63383 UTF-16 code units of historical middle were omitted from the summary input. The original session history is preserved. Verify missing requirements and decisions from that history before acting on them.",
+    `REAL GOAL\n${"x".repeat(200_000)}\nLATEST EVIDENCE`,
+  ].join("\n\n");
+  const result = await summarizeBounded({
+    text: stackedInput,
+    contextWindow: 262_144,
+    signal: SIGNAL,
+    complete,
+  });
+  expect(complete).not.toHaveBeenCalled();
+  expect(result.text.match(/Emergency recovery compaction:/gu)).toHaveLength(1);
+  expect(result.text).toMatch(/REAL GOAL[\s\S]*LATEST EVIDENCE$/u);
+});
