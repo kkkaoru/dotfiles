@@ -10,7 +10,8 @@ with its normalized transcript APIs. Run `bun install` here and reload/restart P
 **Defaults.** Dynamic mode is off unless `dynamicDefault` is `true` in the settings (a session's
 persisted state and the `--dynamic-effort on|off` flag take precedence). Progress text is off
 unless `progressTextOnCompaction` or `progressTextOnEffortChange` is explicitly `true`. The
-bounded compaction guard is a separate extension and is always loaded.
+bounded compaction guard and streaming repetition-loop guard are separate extensions and are always
+loaded.
 
 ## Controls
 

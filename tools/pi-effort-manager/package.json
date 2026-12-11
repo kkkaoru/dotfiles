@@ -36,7 +36,8 @@
   "pi": {
     "extensions": [
       "./index.ts",
-      "./src/context-guard.ts"
+      "./src/context-guard.ts",
+      "./src/stream-loop-guard.ts"
     ]
   }
 }

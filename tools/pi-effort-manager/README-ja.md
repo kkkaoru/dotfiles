@@ -11,7 +11,7 @@ API に合わせています。更新後はこのディレクトリで `bun inst
 **既定の状態。** dynamic モードは、設定で `dynamicDefault` が `true` でない限りオフです（セッションに
 保存された状態と `--dynamic-effort on|off` フラグが優先されます）。進捗テキストは、
 `progressTextOnCompaction` または `progressTextOnEffortChange` を明示的に `true` にしない限りオフです。
-上限付きの compaction の安全機構は別の拡張で、常に読み込まれます。
+上限付きの compaction 安全機構とストリーム反復ループ安全機構は別の拡張で、常に読み込まれます。
 
 ## 操作
 
