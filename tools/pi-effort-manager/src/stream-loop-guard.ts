@@ -1,4 +1,5 @@
 // This TypeScript file is executed with Bun.
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type {
   BeforeProviderRequestEvent,
   BoundaryResult,
@@ -6,9 +7,13 @@ import type {
   ExtensionContext,
   MessageStartEvent,
   MessageUpdateEvent,
+  ToolResultEvent,
+  ToolResultEventResult,
   TurnEndEvent,
 } from "@earendil-works/pi-coding-agent";
+import { AnthropicPrefixBinder } from "./anthropic-prefix-binding.ts";
 import { sanitizeReasoningPayload } from "./reasoning-hygiene.ts";
+import { RepeatToolReminder } from "./repeat-tool-reminder.ts";
 import {
   describeRepetitionMatch,
   detectRepetitionLoop,
@@ -45,7 +50,14 @@ export interface StreamLoopHost {
       event: "before_provider_request",
       handler: (event: BeforeProviderRequestEvent) => unknown,
     ): void;
-    (event: "turn_end", handler: (event: TurnEndEvent) => BoundaryResult | undefined): void;
+    (
+      event: "tool_result",
+      handler: (event: ToolResultEvent) => ToolResultEventResult | undefined,
+    ): void;
+    (
+      event: "turn_end",
+      handler: (event: TurnEndEvent, context?: StreamLoopContext) => BoundaryResult | undefined,
+    ): void;
   };
 }
 
@@ -56,8 +68,43 @@ const WINDOW_CHARS = 4096;
 const CHECK_STRIDE = 128;
 const MAX_CONSECUTIVE_RECOVERIES = 2;
 
-function recoveryPrompt(match: RepetitionMatch): string {
+type RecoveryReason =
+  | { readonly type: "repetition"; readonly match: RepetitionMatch }
+  | { readonly type: "empty-stop" };
+
+function recoveryPrompt(reason: RecoveryReason): string {
+  if (reason.type === "empty-stop") {
+    return "Your previous response ended with an empty output and was omitted from context. Continue directly with the next concrete tool call or state a concise answer or blocker.";
+  }
+  const { match } = reason;
   return `Your previous response was stopped because it entered a repetitive ${match.kind} loop (${describeRepetitionMatch(match)}) and was omitted from context. Do not deliberate in circles; immediately issue the next concrete tool call or state a concise answer or blocker.`;
+}
+
+function isEmptyAssistantMessage(message: AssistantMessage): boolean {
+  if (message.stopReason !== "stop") {
+    return false;
+  }
+  return !message.content.some((block) => {
+    if (block.type === "toolCall") {
+      return true;
+    }
+    if (block.type === "text") {
+      return block.text.trim().length > 0;
+    }
+    return block.thinking.trim().length > 0;
+  });
+}
+
+function omitTurnEntry(targetId: string): BoundaryResult {
+  return {
+    entries: [
+      {
+        type: "context_edit",
+        targetId,
+        replacement: null,
+      },
+    ],
+  };
 }
 
 export class StreamLoopGuard {
@@ -67,7 +114,7 @@ export class StreamLoopGuard {
   #sinceCheck = 0;
   #abortedCurrentMessage = false;
   #pendingOmit = false;
-  #pendingRecovery: RepetitionMatch | undefined = undefined;
+  #pendingRecovery: RecoveryReason | undefined = undefined;
   #consecutiveRecoveries = 0;
 
   constructor(pi: StreamLoopHost) {
@@ -103,22 +150,17 @@ export class StreamLoopGuard {
     }
   }
 
-  turnEnd(event: TurnEndEvent): BoundaryResult | undefined {
+  turnEnd(event: TurnEndEvent, context?: StreamLoopContext): BoundaryResult | undefined {
     if (event.message.role !== "assistant") {
       return undefined;
     }
     const wasGuardAbort = this.#pendingOmit && event.message.stopReason === "aborted";
     this.#pendingOmit = false;
     if (wasGuardAbort) {
-      return {
-        entries: [
-          {
-            type: "context_edit",
-            targetId: event.messageEntryId,
-            replacement: null,
-          },
-        ],
-      };
+      return omitTurnEntry(event.messageEntryId);
+    }
+    if (context !== undefined && isEmptyAssistantMessage(event.message)) {
+      return this.#recoverEmptyStop(event.messageEntryId, context);
     }
     if (event.message.stopReason !== "aborted") {
       this.#pendingRecovery = undefined;
@@ -156,12 +198,35 @@ export class StreamLoopGuard {
     this.#sinceCheck = 0;
   }
 
+  #recoverEmptyStop(
+    messageEntryId: string,
+    context: StreamLoopContext,
+  ): BoundaryResult | undefined {
+    if (this.#consecutiveRecoveries >= MAX_CONSECUTIVE_RECOVERIES) {
+      this.#pendingRecovery = undefined;
+      context.ui.notify(
+        "Model returned an empty response; auto-retry limit reached. Retry or switch models to continue.",
+        "warning",
+      );
+      return undefined;
+    }
+    this.#pendingRecovery = { type: "empty-stop" };
+    this.#pi.events.emit(STREAM_LOOP_RECOVERY_CHANNEL, {
+      sessionId: context.sessionManager.getSessionId(),
+    });
+    context.ui.notify(
+      `Model returned an empty response; omitting the empty turn and retrying cleanly (${String(this.#consecutiveRecoveries + 1)}/${String(MAX_CONSECUTIVE_RECOVERIES)}).`,
+      "warning",
+    );
+    return omitTurnEntry(messageEntryId);
+  }
+
   #triggerLoopAbort(match: RepetitionMatch, context: StreamLoopContext): void {
     this.#abortedCurrentMessage = true;
     this.#pendingOmit = true;
     const detail = describeRepetitionMatch(match);
     if (this.#consecutiveRecoveries < MAX_CONSECUTIVE_RECOVERIES) {
-      this.#pendingRecovery = match;
+      this.#pendingRecovery = { type: "repetition", match };
       this.#pi.events.emit(STREAM_LOOP_RECOVERY_CHANNEL, {
         sessionId: context.sessionManager.getSessionId(),
       });
@@ -202,12 +267,34 @@ export class StreamLoopGuard {
 
 export default function streamLoopGuard(pi: StreamLoopHost): void {
   const guard = new StreamLoopGuard(pi);
-  pi.on("before_provider_request", (event) => sanitizeReasoningPayload(event.payload));
-  pi.on("session_start", () => guard.resetSession());
-  pi.on("session_tree", () => guard.resetSession());
-  pi.on("session_shutdown", () => guard.resetSession());
-  pi.on("message_start", (event) => guard.messageStart(event.message.role));
+  const prefixBinder = new AnthropicPrefixBinder();
+  const repeatReminder = new RepeatToolReminder();
+  const resetAll = (): void => {
+    guard.resetSession();
+    prefixBinder.reset();
+    repeatReminder.reset();
+  };
+  pi.on("before_provider_request", (event) => {
+    const afterReasoning = sanitizeReasoningPayload(event.payload);
+    const afterAnthropic = prefixBinder.sanitizePayload(afterReasoning ?? event.payload);
+    return afterAnthropic ?? afterReasoning;
+  });
+  pi.on("session_start", resetAll);
+  pi.on("session_tree", resetAll);
+  pi.on("session_shutdown", resetAll);
+  pi.on("message_start", (event) => {
+    if (event.message.role === "user") {
+      repeatReminder.reset();
+    }
+    guard.messageStart(event.message.role);
+  });
   pi.on("message_update", (event, context) => guard.messageUpdate(event, context));
-  pi.on("turn_end", (event) => guard.turnEnd(event));
+  pi.on("tool_result", (event) => {
+    const reminder = repeatReminder.observe(event.toolName, event.input, event.isError);
+    return reminder === undefined
+      ? undefined
+      : { content: [...event.content, { type: "text", text: reminder }] };
+  });
+  pi.on("turn_end", (event, context) => guard.turnEnd(event, context));
   pi.on("agent_settled", () => guard.agentSettled());
 }

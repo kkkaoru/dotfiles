@@ -5,6 +5,8 @@ import type {
   BoundaryResult,
   MessageStartEvent,
   MessageUpdateEvent,
+  ToolResultEvent,
+  ToolResultEventResult,
   TurnEndEvent,
 } from "@earendil-works/pi-coding-agent";
 import { expect, it, vi } from "vitest";
@@ -51,7 +53,11 @@ interface MockHostBundle {
   readonly fireMessageStart: (event: MessageStartEvent) => void;
   readonly fireMessageUpdate: (event: MessageUpdateEvent, context: StreamLoopContext) => void;
   readonly fireBeforeRequest: (event: BeforeProviderRequestEvent) => unknown;
-  readonly fireTurnEnd: (event: TurnEndEvent) => BoundaryResult | undefined;
+  readonly fireToolResult: (event: ToolResultEvent) => ToolResultEventResult | undefined;
+  readonly fireTurnEnd: (
+    event: TurnEndEvent,
+    context?: StreamLoopContext,
+  ) => BoundaryResult | undefined;
 }
 
 function createHostBundle(): MockHostBundle {
@@ -64,7 +70,10 @@ function createHostBundle(): MockHostBundle {
     | ((event: MessageUpdateEvent, context: StreamLoopContext) => void)
     | undefined;
   let onBeforeRequest: ((event: BeforeProviderRequestEvent) => unknown) | undefined;
-  let onTurnEnd: ((event: TurnEndEvent) => BoundaryResult | undefined) | undefined;
+  let onToolResult: ((event: ToolResultEvent) => ToolResultEventResult | undefined) | undefined;
+  let onTurnEnd:
+    | ((event: TurnEndEvent, context?: StreamLoopContext) => BoundaryResult | undefined)
+    | undefined;
 
   const on: StreamLoopHost["on"] = (
     event: string,
@@ -73,7 +82,8 @@ function createHostBundle(): MockHostBundle {
       | ((event: MessageStartEvent) => void)
       | ((event: MessageUpdateEvent, context: StreamLoopContext) => void)
       | ((event: BeforeProviderRequestEvent) => unknown)
-      | ((event: TurnEndEvent) => BoundaryResult | undefined),
+      | ((event: ToolResultEvent) => ToolResultEventResult | undefined)
+      | ((event: TurnEndEvent, context?: StreamLoopContext) => BoundaryResult | undefined),
   ): void => {
     events.push(event);
     if (
@@ -89,8 +99,13 @@ function createHostBundle(): MockHostBundle {
       onMessageUpdate = handler as (event: MessageUpdateEvent, context: StreamLoopContext) => void;
     } else if (event === "before_provider_request") {
       onBeforeRequest = handler as (event: BeforeProviderRequestEvent) => unknown;
+    } else if (event === "tool_result") {
+      onToolResult = handler as (event: ToolResultEvent) => ToolResultEventResult | undefined;
     } else if (event === "turn_end") {
-      onTurnEnd = handler as (event: TurnEndEvent) => BoundaryResult | undefined;
+      onTurnEnd = handler as (
+        event: TurnEndEvent,
+        context?: StreamLoopContext,
+      ) => BoundaryResult | undefined;
     }
   };
 
@@ -103,7 +118,8 @@ function createHostBundle(): MockHostBundle {
     fireMessageStart: (event): void => onMessageStart?.(event),
     fireMessageUpdate: (event, context): void => onMessageUpdate?.(event, context),
     fireBeforeRequest: (event): unknown => onBeforeRequest?.(event),
-    fireTurnEnd: (event): BoundaryResult | undefined => onTurnEnd?.(event),
+    fireToolResult: (event): ToolResultEventResult | undefined => onToolResult?.(event),
+    fireTurnEnd: (event, context): BoundaryResult | undefined => onTurnEnd?.(event, context),
   };
 }
 
@@ -410,6 +426,7 @@ it("wires every Pi lifecycle event through streamLoopGuard", () => {
     "session_shutdown",
     "message_start",
     "message_update",
+    "tool_result",
     "turn_end",
     "agent_settled",
   ]);

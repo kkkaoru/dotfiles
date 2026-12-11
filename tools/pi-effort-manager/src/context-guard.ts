@@ -28,6 +28,7 @@ import {
   retainedUserRequests,
   summaryWithoutRequests,
 } from "./request-ledger.ts";
+import { pruneOversizedToolResults } from "./tool-result-pruner.ts";
 export {
   isAutomatedUserMessage,
   retainedUserRequests,
@@ -160,7 +161,9 @@ function summarySource(event: SessionBeforeCompactEvent, previousSummary: string
   return [
     previousSummary,
     serializeConversation(
-      convertToLlm([...preparation.messagesToSummarize, ...preparation.turnPrefixMessages]),
+      pruneOversizedToolResults(
+        convertToLlm([...preparation.messagesToSummarize, ...preparation.turnPrefixMessages]),
+      ),
     ),
     event.customInstructions === undefined
       ? ""
