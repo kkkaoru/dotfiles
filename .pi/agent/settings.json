@@ -1,5 +1,5 @@
 {
-  "lastChangelogVersion": "1.9.0",
+  "lastChangelogVersion": "1.9.1",
   "theme": "dracula",
   "tuiMode": "fullscreen",
   "defaultProvider": "cloudflare-ai-gateway",
@@ -91,5 +91,6 @@
     "{\"source\":\"npm:pi-web-access@0.37.0\",\"scope\":\"user\"}": "0.37.0",
     "{\"source\":\"npm:pi-chrome\",\"scope\":\"user\"}": "0.15.57"
   },
-  "hideThinkingBlock": false
+  "hideThinkingBlock": false,
+  "radiusIntroShown": true
 }
