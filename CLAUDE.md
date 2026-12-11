@@ -70,6 +70,11 @@ integrations. These instructions apply to agents working here, including pi and 
   service token. Local `bonsai` starts oMLX only when that provider is selected
   (`tools/pi-omlx-lifecycle-extension`); the model is unpinned and unloads after 10 idle minutes.
   `bonsai-serve.sh` is the retired mlx_vlm server and is not used by pi.
+- `./scripts/setup-qwen4.sh` — Download `mlx-community/Qwen4-35B-A3B-oQ4e-mtp` (~35.2 GB) into
+  `~/Models/Qwen4-35B-A3B-oQ4e-mtp` under `./scripts/load-throttle.py` (automatically pausing/resuming
+  based on macOS CPU load, memory pressure, and thermal throttling) and symlink it into
+  `~/.omlx/models` so oMLX 0.8.6+ serves it with PLE SSD offload (`qwen4_ple_ssd_offload`), Lightning
+  MTP (`mtp_enabled`), and `trust_remote_code: true` for pi's `qwen4` and `omlx` providers.
 - `./scripts/cf-expose-http.sh <label> <port> [tunnel]` — Add `https://<label>.kkk4oru.com` to an
   existing tunnel's ingress, with an Access application that only the `pi-strata` service token
   and the owner's email may pass. Use it instead of opening a port to serve a new model endpoint.

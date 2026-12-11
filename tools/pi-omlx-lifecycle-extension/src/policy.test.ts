@@ -4,6 +4,7 @@ import {
   decideModelSwitchAction,
   decideShutdownAction,
   OMLX_PROVIDER_ID,
+  QWEN4_PROVIDER_ID,
   usesLocalOmlx,
 } from "./policy.ts";
 
@@ -66,4 +67,19 @@ it("treats local bonsai as the same oMLX process", () => {
     "stop",
   );
   expect(decideShutdownAction("bonsai")).toBe("stop");
+});
+
+it("treats local qwen4 as the same oMLX process", () => {
+  expect(QWEN4_PROVIDER_ID).toBe("qwen4");
+  expect(usesLocalOmlx("qwen4")).toBe(true);
+  expect(decideModelSwitchAction({ nextProvider: "qwen4", previousProvider: "anthropic" })).toBe(
+    "start",
+  );
+  expect(decideModelSwitchAction({ nextProvider: "qwen4", previousProvider: "omlx" })).toBe(
+    "start",
+  );
+  expect(decideModelSwitchAction({ nextProvider: "anthropic", previousProvider: "qwen4" })).toBe(
+    "stop",
+  );
+  expect(decideShutdownAction("qwen4")).toBe("stop");
 });

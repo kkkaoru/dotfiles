@@ -6,9 +6,14 @@ export const OMLX_PROVIDER_ID = "omlx";
 /** Local Bonsai is a model on the same oMLX server, not its own process. */
 export const BONSAI_PROVIDER_ID = "bonsai";
 
+/** Local Qwen4 is a model on the same oMLX server, not its own process. */
+export const QWEN4_PROVIDER_ID = "qwen4";
+
 /** True when this provider's requests are served by the local oMLX process. */
 export const usesLocalOmlx = (provider: string | undefined): boolean =>
-  provider === OMLX_PROVIDER_ID || provider === BONSAI_PROVIDER_ID;
+  provider === OMLX_PROVIDER_ID ||
+  provider === BONSAI_PROVIDER_ID ||
+  provider === QWEN4_PROVIDER_ID;
 
 /** Action to take against the managed omlx server. */
 export type OmlxAction = "none" | "start" | "stop";

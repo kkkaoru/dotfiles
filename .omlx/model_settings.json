@@ -59,6 +59,23 @@
       "trust_remote_code": false,
       "thinking_budget_enabled": true,
       "thinking_budget_tokens": 4096
+    },
+    "Qwen4-35B-A3B-oQ4e-mtp": {
+      "max_context_window": 131072,
+      "max_tokens": 16384,
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": 20,
+      "force_sampling": false,
+      "enable_thinking": true,
+      "qwen4_ple_ssd_offload": true,
+      "dflash_enabled": false,
+      "mtp_enabled": true,
+      "vlm_mtp_enabled": false,
+      "is_pinned": false,
+      "is_default": false,
+      "ttl_seconds": 600,
+      "trust_remote_code": true
     }
   }
 }

@@ -276,6 +276,8 @@ link_path "${DOTPATH}/scripts/ensure-bonsai-mac.sh" "${HOME}/.local/bin/ensure-b
 link_path "${DOTPATH}/scripts/bonsai-serve.sh" "${HOME}/.local/bin/bonsai-serve"
 link_path "${DOTPATH}/scripts/bonsai-stop.sh" "${HOME}/.local/bin/bonsai-stop"
 link_path "${DOTPATH}/scripts/bonsai-idle-stop.sh" "${HOME}/.local/bin/bonsai-idle-stop"
+link_path "${DOTPATH}/scripts/load-throttle.py" "${HOME}/.local/bin/load-throttle"
+link_path "${DOTPATH}/scripts/setup-qwen4.sh" "${HOME}/.local/bin/setup-qwen4"
 link_path "${DOTPATH}/scripts/pi" "${HOME}/.local/bin/pi"
 link_path "${DOTPATH}/tools/dsh-workspace/src/cli.ts" "${HOME}/.local/bin/dsh-workspace"
 if [ -x "${DOTPATH}/scripts/omlx-idle-stop.sh" ]; then

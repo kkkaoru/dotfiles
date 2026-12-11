@@ -7,7 +7,7 @@ import {
   type OmlxLifecycleConfig,
   type OmlxLifecycleOutcome,
 } from "./src/runtime.ts";
-import type { ModelSwitchInput } from "./src/policy.ts";
+import { usesLocalOmlx, type ModelSwitchInput } from "./src/policy.ts";
 
 interface ExecOptionsLike {
   readonly timeout?: number;
@@ -22,7 +22,7 @@ interface ExecResultLike {
 
 type NotifyFn = (message: string, level?: "error" | "info" | "warning") => void;
 
-type LifecycleEvent = "model_select" | "session_shutdown";
+type LifecycleEvent = "before_provider_headers" | "model_select" | "session_shutdown";
 
 /** Narrow view of pi's ExtensionContext: only what notifyOutcome/session_shutdown need. */
 export interface OmlxContext {
@@ -121,6 +121,18 @@ export default function omlxLifecycleExtension(host: OmlxLifecycleHost): void {
       return;
     }
     const outcome: OmlxLifecycleOutcome = await runtime.onModelSelect(input);
+    notifyOutcome(ctx, outcome);
+  });
+
+  host.on("before_provider_headers", async (_event, ctx) => {
+    const provider: string | undefined = ctx.model?.provider;
+    if (!usesLocalOmlx(provider) || provider === undefined) {
+      return;
+    }
+    const outcome: OmlxLifecycleOutcome = await runtime.onModelSelect({
+      nextProvider: provider,
+      previousProvider: provider,
+    });
     notifyOutcome(ctx, outcome);
   });
 
