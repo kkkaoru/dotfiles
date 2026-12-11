@@ -459,6 +459,7 @@
       "modelOverrides": {
         "@cf/deepseek-ai/deepseek-v4.1-flash-1017": {
           "contextWindow": 262144,
+          "maxTokens": 65536,
           "inputLimits": {
             "maxRequestBytes": 10000000,
             "images": {
@@ -480,6 +481,7 @@
       "modelOverrides": {
         "workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017": {
           "contextWindow": 262144,
+          "maxTokens": 65536,
           "inputLimits": {
             "maxRequestBytes": 10000000,
             "images": {
