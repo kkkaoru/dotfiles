@@ -41,6 +41,7 @@ export function pendingOwnedTasks(
 
 const QUERY = "pi:goal:activity-query:v1";
 const LAUNCH = "pi:goal:task-launch:v1";
+const STREAM_LOOP_RECOVERY = "pi:effort:stream-loop-recovery:v1";
 
 function isRequest(value: unknown): value is ActivityRequest {
   return (
@@ -83,6 +84,17 @@ export function announceTask(bus: ActivityBus, notice: TaskNotice): void {
   bus.emit(LAUNCH, notice);
 }
 
+function isSessionNotice(
+  value: unknown,
+): value is { readonly sessionId: string } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "sessionId" in value &&
+    typeof value.sessionId === "string"
+  );
+}
+
 export function subscribeTasks(
   bus: ActivityBus,
   listener: (notice: TaskNotice) => void,
@@ -90,6 +102,17 @@ export function subscribeTasks(
   return bus.on(LAUNCH, (value) => {
     if (isTaskNotice(value)) {
       listener(value);
+    }
+  });
+}
+
+export function subscribeStreamLoopRecovery(
+  bus: ActivityBus,
+  listener: (sessionId: string) => void,
+): () => void {
+  return bus.on(STREAM_LOOP_RECOVERY, (value) => {
+    if (isSessionNotice(value)) {
+      listener(value.sessionId);
     }
   });
 }

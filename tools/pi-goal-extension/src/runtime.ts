@@ -4,6 +4,7 @@ import {
   type ActivityBus,
   pendingOwnedTasks,
   queryActivity,
+  subscribeStreamLoopRecovery,
   subscribeTasks,
   type TaskNotice,
 } from "./activity.ts";
@@ -65,9 +66,11 @@ export class GoalRuntime {
   #goal: GoalState | null = null;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #removeTasks: (() => void) | undefined;
+  #removeStreamRecovery: (() => void) | undefined;
   #ticket: Ticket | null = null;
   #runId: string | null = null;
   #inRun: boolean = false;
+  #recoveringStreamLoop: boolean = false;
   #startedAt: number = 0;
   #tokens: number = 0;
   #lastError: string | null = null;
@@ -90,6 +93,14 @@ export class GoalRuntime {
     });
     this.#removeTasks = subscribeTasks(this.#host.bus, (notice) =>
       this.#track(notice),
+    );
+    this.#removeStreamRecovery = subscribeStreamLoopRecovery(
+      this.#host.bus,
+      (sessionId) => {
+        if (sessionId === this.#host.sessionId) {
+          this.markStreamLoopRecovery();
+        }
+      },
     );
     this.#host.display(this.#goal);
     this.#schedule();
@@ -219,6 +230,7 @@ export class GoalRuntime {
   begin(): void {
     this.#inRun = true;
     this.#observedWork = false;
+    this.#recoveringStreamLoop = false;
     this.#lastError = null;
     this.#tokens = 0;
     this.#runId = this.#goal?.status === "active" ? this.#goal.id : null;
@@ -253,12 +265,21 @@ export class GoalRuntime {
     }
   }
 
+  markStreamLoopRecovery(): void {
+    if (this.#inRun && this.#goal?.status === "active") {
+      this.#recoveringStreamLoop = true;
+    }
+  }
+
   end(error: string | null): void {
     if (this.#goal === null || this.#runId !== this.#goal.id) {
       this.#resetRun();
+      this.#recoveringStreamLoop = false;
       return;
     }
-    this.#lastError = error;
+    const recoveredAbort: boolean =
+      this.#recoveringStreamLoop && error?.startsWith("Run aborted;") === true;
+    this.#lastError = recoveredAbort ? null : error;
     this.#save(
       accountUsage({
         goal: this.#goal,
@@ -268,7 +289,10 @@ export class GoalRuntime {
       }),
     );
     this.#resetRun();
-    if (error === null) this.#auditProgress();
+    if (!recoveredAbort) {
+      this.#recoveringStreamLoop = false;
+      if (error === null) this.#auditProgress();
+    }
   }
 
   #resetRun(): void {
@@ -317,6 +341,11 @@ export class GoalRuntime {
   }
 
   settled(): void {
+    if (this.#recoveringStreamLoop) {
+      this.#recoveringStreamLoop = false;
+      this.#cancelTimer();
+      return;
+    }
     if (this.#goal?.status === "active" && this.#lastError !== null)
       this.#stopWithReason(this.#lastError);
     this.#schedule();
@@ -326,8 +355,11 @@ export class GoalRuntime {
     this.#cancelTimer();
     this.#removeTasks?.();
     this.#removeTasks = undefined;
+    this.#removeStreamRecovery?.();
+    this.#removeStreamRecovery = undefined;
     this.#ticket = null;
     this.#resetRun();
+    this.#recoveringStreamLoop = false;
     this.#lastError = null;
   }
 

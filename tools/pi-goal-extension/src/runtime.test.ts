@@ -506,3 +506,27 @@ it("resets stalled progress when a later tool actually succeeds", () => {
   expect(runtime.state?.noProgressTurns).toBe(0);
   expect(runtime.state?.status).toBe("active");
 });
+
+it("keeps an active goal running across guard-triggered stream-loop recovery aborts", () => {
+  const { host, runtime } = setup();
+  runtime.start({ objective: "Finish the audit", tokenBudget: null });
+  runtime.begin();
+  // Unrelated session or malformed payloads are ignored.
+  host.bus.emit("pi:effort:stream-loop-recovery:v1", { sessionId: "other" });
+  host.bus.emit("pi:effort:stream-loop-recovery:v1", null);
+  // Matching session marks the abort as guard-managed recovery.
+  host.bus.emit("pi:effort:stream-loop-recovery:v1", { sessionId: "session" });
+  runtime.end("Run aborted; only the user can resume the goal.");
+  runtime.settled();
+  expect(runtime.state?.status).toBe("active");
+  expect(runtime.state?.noProgressTurns).toBe(0);
+  // Goal does not emit a duplicate continuation while stream-loop-guard starts the retry turn.
+  vi.advanceTimersByTime(5000);
+  expect(host.send).not.toHaveBeenCalled();
+
+  // A subsequent manual user abort still stops the goal immediately.
+  runtime.begin();
+  runtime.end("Run aborted; only the user can resume the goal.");
+  runtime.settled();
+  expect(runtime.state?.status).toBe("paused");
+});
