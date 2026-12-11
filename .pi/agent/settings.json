@@ -53,6 +53,7 @@
       "maxRetries": 0
     }
   },
+  "httpIdleTimeoutMs": 120000,
   "pi-effort-manager": {
     "dynamicDefault": true,
     "startEffort": "medium",
