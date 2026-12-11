@@ -460,6 +460,10 @@
         "@cf/deepseek-ai/deepseek-v4.1-flash-1017": {
           "contextWindow": 262144,
           "maxTokens": 65536,
+          "samplingParams": {
+            "temperature": 1.0,
+            "top_p": 0.95
+          },
           "inputLimits": {
             "maxRequestBytes": 10000000,
             "images": {
@@ -482,6 +486,10 @@
         "workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017": {
           "contextWindow": 262144,
           "maxTokens": 65536,
+          "samplingParams": {
+            "temperature": 1.0,
+            "top_p": 0.95
+          },
           "inputLimits": {
             "maxRequestBytes": 10000000,
             "images": {
