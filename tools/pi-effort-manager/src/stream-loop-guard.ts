@@ -1,5 +1,6 @@
 // This TypeScript file is executed with Bun.
 import type {
+  BeforeProviderRequestEvent,
   BoundaryResult,
   ExtensionAPI,
   ExtensionContext,
@@ -7,6 +8,7 @@ import type {
   MessageUpdateEvent,
   TurnEndEvent,
 } from "@earendil-works/pi-coding-agent";
+import { sanitizeReasoningPayload } from "./reasoning-hygiene.ts";
 import {
   describeRepetitionMatch,
   detectRepetitionLoop,
@@ -38,6 +40,10 @@ export interface StreamLoopHost {
     (
       event: "message_update",
       handler: (event: MessageUpdateEvent, context: StreamLoopContext) => void,
+    ): void;
+    (
+      event: "before_provider_request",
+      handler: (event: BeforeProviderRequestEvent) => unknown,
     ): void;
     (event: "turn_end", handler: (event: TurnEndEvent) => BoundaryResult | undefined): void;
   };
@@ -196,6 +202,7 @@ export class StreamLoopGuard {
 
 export default function streamLoopGuard(pi: StreamLoopHost): void {
   const guard = new StreamLoopGuard(pi);
+  pi.on("before_provider_request", (event) => sanitizeReasoningPayload(event.payload));
   pi.on("session_start", () => guard.resetSession());
   pi.on("session_tree", () => guard.resetSession());
   pi.on("session_shutdown", () => guard.resetSession());

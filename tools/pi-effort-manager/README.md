@@ -251,6 +251,24 @@ reserve. For a failed session, first `/loop pause` and `/goal pause`, then `/com
 scheduling only after it succeeds. If bounded recovery fails, use `/tree` to an earlier safe point or
 `/new` with a concise handoff. Do not repeatedly send `continue`.
 
+## Streaming repetition-loop guard and reasoning hygiene
+
+The package also loads `src/stream-loop-guard.ts` as an independent safety extension to both prevent
+and recover from degenerate reasoning/text repetition loops:
+
+- **Preventive reasoning hygiene (`before_provider_request`, `src/reasoning-hygiene.ts`):** For
+  OpenAI-completions payloads, clears `reasoning_content` (keeping the key as `""` so strict
+  tool-calling validators never reject the request) on all assistant turns before the latest `user`
+  message, matching DeepSeek's multi-turn specification. Within the active tool-call chain after the
+  latest `user` message, deterministically strips self-talk action-narration fillers, deduplicates
+  repeated short lines, and bounds each replayed reasoning block to 4,096 UTF-8 bytes so prompt
+  cache prefixes remain byte-identical across tool rounds.
+- **Reactive stream abort & clean recovery (`src/repetition-detector.ts`):** Watches streaming
+  thinking and text deltas for exact periodic cycles, symbol spam, and low-diversity/dominant-filler
+  attractors. When triggered, it aborts the stalled turn, omits the corrupted assistant message via
+  `context_edit`, and retries cleanly up to two consecutive times (coordinating with
+  `pi-goal-extension` so active goals stay intact).
+
 ## Harness transitions and ownership
 
 The extensions share Pi's request/tool lifecycle instead of starting a second agent runner. The

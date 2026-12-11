@@ -1,6 +1,7 @@
 // This TypeScript file is executed with Bun.
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type {
+  BeforeProviderRequestEvent,
   BoundaryResult,
   MessageStartEvent,
   MessageUpdateEvent,
@@ -49,6 +50,7 @@ interface MockHostBundle {
   ) => void;
   readonly fireMessageStart: (event: MessageStartEvent) => void;
   readonly fireMessageUpdate: (event: MessageUpdateEvent, context: StreamLoopContext) => void;
+  readonly fireBeforeRequest: (event: BeforeProviderRequestEvent) => unknown;
   readonly fireTurnEnd: (event: TurnEndEvent) => BoundaryResult | undefined;
 }
 
@@ -61,6 +63,7 @@ function createHostBundle(): MockHostBundle {
   let onMessageUpdate:
     | ((event: MessageUpdateEvent, context: StreamLoopContext) => void)
     | undefined;
+  let onBeforeRequest: ((event: BeforeProviderRequestEvent) => unknown) | undefined;
   let onTurnEnd: ((event: TurnEndEvent) => BoundaryResult | undefined) | undefined;
 
   const on: StreamLoopHost["on"] = (
@@ -69,6 +72,7 @@ function createHostBundle(): MockHostBundle {
       | (() => void)
       | ((event: MessageStartEvent) => void)
       | ((event: MessageUpdateEvent, context: StreamLoopContext) => void)
+      | ((event: BeforeProviderRequestEvent) => unknown)
       | ((event: TurnEndEvent) => BoundaryResult | undefined),
   ): void => {
     events.push(event);
@@ -83,6 +87,8 @@ function createHostBundle(): MockHostBundle {
       onMessageStart = handler as (event: MessageStartEvent) => void;
     } else if (event === "message_update") {
       onMessageUpdate = handler as (event: MessageUpdateEvent, context: StreamLoopContext) => void;
+    } else if (event === "before_provider_request") {
+      onBeforeRequest = handler as (event: BeforeProviderRequestEvent) => unknown;
     } else if (event === "turn_end") {
       onTurnEnd = handler as (event: TurnEndEvent) => BoundaryResult | undefined;
     }
@@ -96,6 +102,7 @@ function createHostBundle(): MockHostBundle {
     fireVoid: (name): void => voidHandlers.get(name)?.(),
     fireMessageStart: (event): void => onMessageStart?.(event),
     fireMessageUpdate: (event, context): void => onMessageUpdate?.(event, context),
+    fireBeforeRequest: (event): unknown => onBeforeRequest?.(event),
     fireTurnEnd: (event): BoundaryResult | undefined => onTurnEnd?.(event),
   };
 }
@@ -244,6 +251,45 @@ it("detects periodic cycles, symbol spam, and jittered self-talk attractors", ()
   });
 });
 
+it("detects rotating 6-phrase self-talk filler loops like session 01a2627f line 5286", () => {
+  const rotatingSixPhrases = [
+    "Let me do it.",
+    "OK.",
+    "Let me do it.",
+    "I'll issue.",
+    "Let me do it.",
+    "Issuing.",
+    "Let me do it.",
+    "Let me issue.",
+    "Let me do it.",
+    "Let me run.",
+    "Let me do it.",
+    "OK.",
+    "Let me do it.",
+    "Running.",
+    "Let me do it.",
+    "Issuing.",
+    "Let me do it.",
+    "I'll issue.",
+    "Let me do it.",
+    "Let me run.",
+    "Let me do it.",
+    "OK.",
+    "Let me do it.",
+    "Let me issue.",
+  ];
+  expect(
+    detectRepetitionLoop(
+      `Deciding layout lever for caption plan.\n\n${rotatingSixPhrases.join("\n\n")}\n\n${rotatingSixPhrases.slice(0, 8).join("\n\n")}`,
+      "thinking",
+    ),
+  ).toMatchObject({
+    kind: "thinking",
+    reason: "low-diversity-lines",
+    sample: "Let me do it.",
+  });
+});
+
 it("does not trigger false positives on normal reasoning, tables, or nested JSON", () => {
   expect(detectRepetitionLoop("short thinking", "thinking")).toBeUndefined();
 
@@ -358,6 +404,7 @@ it("wires every Pi lifecycle event through streamLoopGuard", () => {
   const partial = assistantMessage("stop");
   streamLoopGuard(bundle.host);
   expect(bundle.events).toStrictEqual([
+    "before_provider_request",
     "session_start",
     "session_tree",
     "session_shutdown",
@@ -366,6 +413,22 @@ it("wires every Pi lifecycle event through streamLoopGuard", () => {
     "turn_end",
     "agent_settled",
   ]);
+  expect(
+    bundle.fireBeforeRequest({
+      type: "before_provider_request",
+      payload: {
+        messages: [
+          { role: "assistant", content: "old", reasoning_content: "Let me do it." },
+          { role: "user", content: "recovery prompt" },
+        ],
+      },
+    }),
+  ).toStrictEqual({
+    messages: [
+      { role: "assistant", content: "old", reasoning_content: "" },
+      { role: "user", content: "recovery prompt" },
+    ],
+  });
   bundle.fireVoid("session_start");
   bundle.fireVoid("session_tree");
   bundle.fireVoid("session_shutdown");

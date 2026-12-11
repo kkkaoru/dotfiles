@@ -24,6 +24,8 @@ const SYMBOL_SPAM_CHARS = 1500;
 const LINE_WINDOW_CHARS = 2400;
 const MAX_LOW_DIVERSITY_UNIQUE = 4;
 const MIN_SUBSTANTIVE_LINE_LENGTH = 4;
+const MAX_FILLER_LINE_LENGTH = 64;
+const DOMINANT_FILLER_RATIO = 0.42;
 const ALPHA_NUM = /[\p{L}\p{N}]/u;
 const HAS_LETTER = /\p{L}/u;
 
@@ -79,6 +81,9 @@ function detectPeriodicSuffix(
   kind: StreamBlockKind,
   thresholds: Thresholds,
 ): RepetitionMatch | undefined {
+  if (tail.length < thresholds.minChars) {
+    return undefined;
+  }
   const maxPeriod = Math.min(MAX_PERIOD, Math.floor(tail.length / 2));
   for (let period = MIN_PERIOD; period <= maxPeriod; period += 1) {
     const match = classifyPeriod(tail, period, kind, thresholds);
@@ -101,12 +106,14 @@ function isSubstantiveLine(line: string): boolean {
   return line.length >= MIN_SUBSTANTIVE_LINE_LENGTH && HAS_LETTER.test(line);
 }
 
-function topTwoLines(counts: ReadonlyMap<string, number>): {
+interface TopLinesSummary {
   readonly topLine: string;
   readonly topCount: number;
   readonly secondLine: string;
   readonly secondCount: number;
-} {
+}
+
+function topTwoLines(counts: ReadonlyMap<string, number>): TopLinesSummary {
   const ranked = [...counts.entries()].toSorted((left, right) => right[1] - left[1]);
   const [top = ["", 0], second = ["", 0]] = ranked;
   return {
@@ -115,6 +122,24 @@ function topTwoLines(counts: ReadonlyMap<string, number>): {
     secondLine: second[0],
     secondCount: second[1],
   };
+}
+
+function isLowDiversityAttractor(
+  uniqueCount: number,
+  minLineCount: number,
+  summary: TopLinesSummary,
+): boolean {
+  const narrowSet =
+    uniqueCount <= MAX_LOW_DIVERSITY_UNIQUE &&
+    (isSubstantiveLine(summary.topLine) || isSubstantiveLine(summary.secondLine)) &&
+    (summary.topCount >= Math.ceil(minLineCount / 3) ||
+      summary.topCount + summary.secondCount >= Math.ceil(minLineCount * 0.75));
+  const dominantFiller =
+    isSubstantiveLine(summary.topLine) &&
+    summary.topLine.length <= MAX_FILLER_LINE_LENGTH &&
+    summary.topCount >= Math.ceil(minLineCount * DOMINANT_FILLER_RATIO) &&
+    uniqueCount <= Math.floor(minLineCount / 3);
+  return narrowSet || dominantFiller;
 }
 
 function detectLowDiversityLines(
@@ -131,23 +156,14 @@ function detectLowDiversityLines(
     return undefined;
   }
   const counts = countLineFrequencies(lines.slice(-minLineCount));
-  if (counts.size > MAX_LOW_DIVERSITY_UNIQUE) {
-    return undefined;
-  }
-  const { topLine, topCount, secondLine, secondCount } = topTwoLines(counts);
-  if (!isSubstantiveLine(topLine) && !isSubstantiveLine(secondLine)) {
-    return undefined;
-  }
-  const dominant =
-    topCount >= Math.ceil(minLineCount / 3) ||
-    topCount + secondCount >= Math.ceil(minLineCount * 0.75);
-  return dominant
+  const summary = topTwoLines(counts);
+  return isLowDiversityAttractor(counts.size, minLineCount, summary)
     ? {
         kind,
         reason: "low-diversity-lines",
         uniqueLines: counts.size,
-        topCount,
-        sample: topLine.slice(0, 48),
+        topCount: summary.topCount,
+        sample: summary.topLine.slice(0, 48),
       }
     : undefined;
 }
@@ -162,9 +178,6 @@ export function detectRepetitionLoop(
   kind: StreamBlockKind,
 ): RepetitionMatch | undefined {
   const thresholds = thresholdsFor(kind);
-  if (tail.length < thresholds.minChars) {
-    return undefined;
-  }
   return (
     detectPeriodicSuffix(tail, kind, thresholds) ??
     detectLowDiversityLines(tail, kind, thresholds.minLineCount)
