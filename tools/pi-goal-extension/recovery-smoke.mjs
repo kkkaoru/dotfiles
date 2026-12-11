@@ -75,17 +75,27 @@ function streamFor(scenario) {
       );
       const current = scenario.readGoal?.();
       if (current) {
+        const messageText = (message) =>
+          typeof message.content === "string"
+            ? message.content
+            : Array.isArray(message.content)
+              ? message.content
+                  .filter((part) => part.type === "text")
+                  .map((part) => part.text)
+                  .join("\n")
+              : "";
         const guidance = context.messages.findLast(
           (message) =>
-            message.role === "user" &&
-            typeof message.content === "string" &&
-            message.content.includes("Goal state (JSON):"),
+            (message.role === "user" || message.role === "toolResult") &&
+            messageText(message).includes("Goal state (JSON):"),
         );
         assert.ok(guidance);
-        assert.equal(
-          JSON.parse(guidance.content.split("Goal state (JSON):\n")[1]).status,
-          current.status,
-        );
+        const stateLine =
+          messageText(guidance)
+            .split("Goal state (JSON):\n")
+            .at(-1)
+            ?.split("\n")[0] ?? "";
+        assert.equal(JSON.parse(stateLine).status, current.status);
       }
     }
     const events = createAssistantMessageEventStream();
