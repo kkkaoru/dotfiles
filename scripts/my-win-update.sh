@@ -20,6 +20,9 @@ PI_FILES="settings.json models.json mcp.json AGENTS.md ollama-cloud.json"
 mkdir -p "${STATE}"
 log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" | tee -a "${LOG}"; }
 
+# Git Bash rewrites a /flag argument into a Windows path; schtasks needs them verbatim.
+task() { MSYS2_ARG_CONV_EXCL='*' schtasks "$@"; }
+
 pi_version() { pi --version 2>/dev/null | tail -n 1; }
 
 pull_dotfiles() {
@@ -103,14 +106,14 @@ status() {
   echo "pi:       $(pi_version)"
   echo "bun:      $(bun --version 2>/dev/null)"
   echo "git:      $(git --version 2>/dev/null)"
-  echo "task:     $(schtasks /query /tn "${TASK}" /fo list 2>/dev/null | sed -n 's/^Next Run Time: *//p' | head -n 1)"
+  echo "task:     $(task /query /tn "${TASK}" >/dev/null 2>&1 && echo registered || echo missing)"
 }
 
 install_task() {
   local bash_exe script ps1
   bash_exe="$(cygpath -w "${BASH:-/usr/bin/bash}")"
   script="$(cygpath -m "${DOT}/scripts/my-win-update.sh")"
-  ps1="$(mktemp -t dotfiles-task).ps1"
+  ps1="$(mktemp "${TMPDIR:-/tmp}/dotfiles-task.XXXXXX.ps1")" || { log "task: cannot create a temp script"; return 1; }
   cat >"${ps1}" <<PS
 \$action = New-ScheduledTaskAction -Execute '${bash_exe}' -Argument '-l "${script}"'
 \$daily  = New-ScheduledTaskTrigger -Daily -At 09:00
@@ -122,7 +125,8 @@ install_task() {
 Register-ScheduledTask -TaskName '${TASK}' -Action \$action -Trigger \$daily, \$logon \`
   -Settings \$settings -Description 'Keep dotfiles, Pi and ~/.pi current (scripts/my-win-update.sh)' -Force | Out-Null
 PS
-  if powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "${ps1}")" >>"${LOG}" 2>&1; then
+  if powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "${ps1}")" >>"${LOG}" 2>&1 \
+    && task /query /tn "${TASK}" >/dev/null 2>&1; then
     log "task: ${TASK} runs daily 09:00 and 5 min after logon"
   else
     log "task: registration failed, see ${LOG}"
