@@ -64,11 +64,12 @@ upgrade_git() {
   local pending
   # Git and Bun are winget packages that install machine-wide, and this account is not an
   # administrator: an upgrade here would sit on an unanswerable UAC prompt and wedge the task.
-  pending="$(winget upgrade --include-unknown 2>/dev/null | grep -E '^(Git|Bun)[[:space:]]' | cut -f1,3 | tr '\t' ' ')"
+  pending="$(winget upgrade --include-unknown 2>/dev/null \
+    | grep -oE '(Git\.Git|Oven-sh\.Bun)' | sort -u | tr '\n' ' ')"
   if [ -z "${pending}" ]; then
     log "winget: git and bun current"
   else
-    log "winget: admin upgrade needed for ${pending//$'\n'/; }"
+    log "winget: admin upgrade needed for ${pending% }"
   fi
 }
 
