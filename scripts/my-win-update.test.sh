@@ -24,9 +24,14 @@ printf 'theme\n' > "$dot/.pi/agent/themes/dracula.json"
 git -C "$dot" init -q
 git -C "$dot" add -A
 git -C "$dot" -c user.email=t@t -c user.name=t commit -qm init --no-verify
-# bun and winget are absent from PATH so the upgrade steps skip instead of touching the network.
-PATH=/usr/bin:/bin HOME="$home" bash "$dot/scripts/my-win-update.sh" > "$fixture/run.log" 2>&1 \
-  || fail "update run failed: $(cat "$fixture/run.log")"
+# Stub bun and winget so the upgrade steps skip instead of reaching the network. Git stays real,
+# because the dirty-checkout branch below needs it.
+mkdir -p "$fixture/bin"
+printf '#!/bin/sh\nexit 1\n' > "$fixture/bin/bun"
+printf '#!/bin/sh\nexit 1\n' > "$fixture/bin/winget"
+chmod +x "$fixture/bin/bun" "$fixture/bin/winget"
+run() { HOME="$home" PATH="$fixture/bin:$PATH" bash "$dot/scripts/my-win-update.sh" "$@"; }
+run > "$fixture/run.log" 2>&1 || fail "update run failed: $(cat "$fixture/run.log")"
 
 cmp "$dot/.pi/agent/settings.json" "$home/.pi/agent/settings.json" || fail 'settings not synced'
 cmp "$dot/.pi/agent/models.json" "$home/.pi/agent/models.json" || fail 'models not synced'
@@ -37,15 +42,13 @@ grep -q 'pi config: settings.json updated' "$home/.local/state/my-win-update.log
 
 # A checkout with local edits must be reported and left alone, not merged or reset.
 printf 'dirty\n' > "$dot/dirty.txt"
-HOME="$home" PATH=/usr/bin:/bin bash "$dot/scripts/my-win-update.sh" > "$fixture/dirty.log" 2>&1 \
-  || fail "dirty run failed: $(cat "$fixture/dirty.log")"
+run > "$fixture/dirty.log" 2>&1 || fail "dirty run failed: $(cat "$fixture/dirty.log")"
 grep -q 'local changes, not pulling' "$home/.local/state/my-win-update.log" \
   || fail "dirty checkout pulled: $(tail -n 4 "$home/.local/state/my-win-update.log")"
 
 [ -f "$dot/dirty.txt" ] || fail 'dirty file removed'
 
-HOME="$home" PATH=/usr/bin:/bin bash "$dot/scripts/my-win-update.sh" --status > "$fixture/status.log" 2>&1 \
-  || fail 'status failed'
+run --status > "$fixture/status.log" 2>&1 || fail 'status failed'
 grep -q '^pi: ' "$fixture/status.log" || fail 'status missing pi line'
 
 if bash "$dot/scripts/my-win-update.sh" --bogus >/dev/null 2>&1; then fail 'accepted a bad flag'; fi
