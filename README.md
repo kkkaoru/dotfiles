@@ -165,9 +165,8 @@ opencode run \
 
 `scripts/my-win-update.sh` runs on the Windows machine itself (Git Bash) and keeps
 that box from drifting: it fast-forwards the dotfiles checkout, copies the tracked
-`.pi/agent` config files into `~/.pi/agent`, upgrades Pi with Bun, and upgrades
-Git for Windows with winget. Extension and package links point into the checkout,
-so a pull updates them in place.
+`.pi/agent` config files into `~/.pi/agent`, and upgrades Pi with Bun. Extension and
+package links point into the checkout, so a pull updates them in place.
 
 ```sh
 # from the Mac
@@ -179,3 +178,11 @@ ssh my-win '~/ghq/github.com/kkkaoru/dotfiles/scripts/my-win-update.sh --install
 
 Log: `~/.local/state/my-win-update.log`. A checkout with local edits is reported
 and left alone. New extension directories still need `create-symlinks.sh` once.
+
+Git for Windows and Bun are winget packages that install machine-wide, and the task
+runs as a standard user, so upgrading them there would block on a UAC prompt. The
+task reports the pending ids instead; upgrade them yourself in an admin shell:
+
+```sh
+winget upgrade Git.Git Oven-sh.Bun
+```
