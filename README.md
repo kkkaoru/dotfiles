@@ -160,3 +160,22 @@ opencode run \
 
 - [OpenCode Go 公式ドキュメント](https://dev.opencode.ai/docs/de/go/)
 - [OpenCode Providers 公式ドキュメント](https://dev.opencode.ai/docs/providers)
+
+## my-win self-update
+
+`scripts/my-win-update.sh` runs on the Windows machine itself (Git Bash) and keeps
+that box from drifting: it fast-forwards the dotfiles checkout, copies the tracked
+`.pi/agent` config files into `~/.pi/agent`, upgrades Pi with Bun, and upgrades
+Git for Windows with winget. Extension and package links point into the checkout,
+so a pull updates them in place.
+
+```sh
+# from the Mac
+ssh my-win '~/ghq/github.com/kkkaoru/dotfiles/scripts/my-win-update.sh --status'
+ssh my-win '~/ghq/github.com/kkkaoru/dotfiles/scripts/my-win-update.sh'
+# first-time task registration on my-win (daily 09:00 + 5 min after logon)
+ssh my-win '~/ghq/github.com/kkkaoru/dotfiles/scripts/my-win-update.sh --install-task'
+```
+
+Log: `~/.local/state/my-win-update.log`. A checkout with local edits is reported
+and left alone. New extension directories still need `create-symlinks.sh` once.
