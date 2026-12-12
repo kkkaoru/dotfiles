@@ -61,17 +61,14 @@ sync_pi_config() {
 
 upgrade_git() {
   command -v winget >/dev/null 2>&1 || return 0
-  # winget prints a header row and then one row per pending upgrade; Git.Git only when outdated.
-  winget upgrade --include-unknown 2>/dev/null | grep -q '^Git[[:space:]]' || {
-    log "git: $(git --version) current"
-    return 0
-  }
-  log "git: upgrading Git for Windows"
-  if winget upgrade --id Git.Git --silent --disable-interactivity \
-    --accept-source-agreements --accept-package-agreements >>"${LOG}" 2>&1; then
-    log "git: upgraded, restart the shell to use it"
+  local pending
+  # Git and Bun are winget packages that install machine-wide, and this account is not an
+  # administrator: an upgrade here would sit on an unanswerable UAC prompt and wedge the task.
+  pending="$(winget upgrade --include-unknown 2>/dev/null | grep -E '^(Git|Bun)[[:space:]]' | cut -f1,3 | tr '\t' ' ')"
+  if [ -z "${pending}" ]; then
+    log "winget: git and bun current"
   else
-    log "git: winget upgrade failed, see ${LOG}"
+    log "winget: admin upgrade needed for ${pending//$'\n'/; }"
   fi
 }
 
