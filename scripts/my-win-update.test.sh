@@ -39,7 +39,9 @@ grep -q 'pi config: settings.json updated' "$home/.local/state/my-win-update.log
 printf 'dirty\n' > "$dot/dirty.txt"
 HOME="$home" PATH=/usr/bin:/bin bash "$dot/scripts/my-win-update.sh" > "$fixture/dirty.log" 2>&1 \
   || fail "dirty run failed: $(cat "$fixture/dirty.log")"
-grep -q 'local changes, not pulling' "$home/.local/state/my-win-update.log" || fail 'dirty checkout pulled'
+grep -q 'local changes, not pulling' "$home/.local/state/my-win-update.log" \
+  || fail "dirty checkout pulled: $(tail -n 4 "$home/.local/state/my-win-update.log")"
+
 [ -f "$dot/dirty.txt" ] || fail 'dirty file removed'
 
 HOME="$home" PATH=/usr/bin:/bin bash "$dot/scripts/my-win-update.sh" --status > "$fixture/status.log" 2>&1 \
