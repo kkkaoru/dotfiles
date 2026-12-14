@@ -47,6 +47,39 @@ grep -q 'local changes, not pulling' "$home/.local/state/my-win-update.log" \
   || fail "dirty checkout pulled: $(tail -n 4 "$home/.local/state/my-win-update.log")"
 
 [ -f "$dot/dirty.txt" ] || fail 'dirty file removed'
+rm -f -- "$dot/dirty.txt"
+
+# A checkout whose only divergence is a commit upstream amended is drift: reset it instead of
+# reporting a failed pull on every run.
+origin="$fixture/origin.git"
+git init -q --bare "$origin"
+git -C "$dot" remote add origin "$origin"
+git -C "$dot" push -q --no-verify origin HEAD:master
+run > "$fixture/tracked.log" 2>&1 || fail "tracking run failed: $(cat "$fixture/tracked.log")"
+upstream="$fixture/upstream"
+git clone -q "$origin" "$upstream"
+printf 'amended\n' > "$upstream/amended.txt"
+git -C "$upstream" add -A
+git -C "$upstream" -c user.email=t@t -c user.name=t commit -q --amend -m amended --no-verify
+git -C "$upstream" push -q --no-verify --force origin HEAD:master
+run > "$fixture/amended.log" 2>&1 || fail "amended run failed: $(cat "$fixture/amended.log")"
+grep -q 'reset to origin/master' "$home/.local/state/my-win-update.log" \
+  || fail "amended commit not reset: $(tail -n 3 "$home/.local/state/my-win-update.log")"
+[ -f "$dot/amended.txt" ] || fail 'amended commit not applied'
+
+# A real local commit is work, not drift: once upstream also moves, report the divergence and
+# leave the checkout alone.
+printf 'local\n' > "$dot/local.txt"
+git -C "$dot" add -A
+git -C "$dot" -c user.email=t@t -c user.name=t commit -qm local --no-verify
+printf 'moved\n' > "$upstream/moved.txt"
+git -C "$upstream" add -A
+git -C "$upstream" -c user.email=t@t -c user.name=t commit -qm moved --no-verify
+git -C "$upstream" push -q --no-verify origin HEAD:master
+run > "$fixture/local.log" 2>&1 || fail "local run failed: $(cat "$fixture/local.log")"
+grep -q 'local commits on top of origin/master' "$home/.local/state/my-win-update.log" \
+  || fail "local commit not reported: $(tail -n 3 "$home/.local/state/my-win-update.log")"
+[ -f "$dot/local.txt" ] || fail 'local commit discarded'
 
 run --status > "$fixture/status.log" 2>&1 || fail 'status failed'
 grep -q '^pi: ' "$fixture/status.log" || fail 'status missing pi line'

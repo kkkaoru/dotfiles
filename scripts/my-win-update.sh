@@ -13,12 +13,16 @@ PI_PACKAGE="@earendil-works/pi-coding-agent"
 TASK="DotfilesUpdate"
 STATE="${HOME}/.local/state"
 LOG="${STATE}/my-win-update.log"
+# The commit the last successful pull left behind, so a rewritten upstream commit is recognised
+# as drift instead of local work.
+HEAD_FILE="${STATE}/dotfiles-head"
 # The tracked half of .pi/agent. Everything else there (auth, sessions, models-store, npm) is
 # machine state that a copy must not touch.
 PI_FILES="settings.json models.json mcp.json AGENTS.md ollama-cloud.json"
 
 mkdir -p "${STATE}"
 log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" | tee -a "${LOG}"; }
+record_head() { git -C "${DOT}" rev-parse HEAD > "${HEAD_FILE}" 2>/dev/null || true; }
 
 # Git Bash rewrites a /flag argument into a Windows path; schtasks needs them verbatim.
 task() { MSYS2_ARG_CONV_EXCL='*' schtasks "$@"; }
@@ -34,9 +38,24 @@ pull_dotfiles() {
   fi
   if git -C "${DOT}" pull --ff-only --quiet origin master 2>>"${LOG}"; then
     log "dotfiles: $(git -C "${DOT}" rev-parse --short HEAD)"
-  else
-    log "dotfiles: pull failed (offline?), staying at $(git -C "${DOT}" rev-parse --short HEAD)"
+    record_head
+    return 0
   fi
+  # A commit upstream amended leaves the mirror diverged with no local work in it, and a plain
+  # pull then fails on every run while the checkout stays behind — the staleness this task exists
+  # to prevent. The checkout still sitting exactly where the last successful pull left it is the
+  # evidence that nothing local happened, so that divergence is drift to repair, not work.
+  git -C "${DOT}" fetch --quiet origin master 2>>"${LOG}" || {
+    log "dotfiles: pull failed (offline?), staying at $(git -C "${DOT}" rev-parse --short HEAD)"
+    return 0
+  }
+  if [ "$(cat "${HEAD_FILE}" 2>/dev/null)" = "$(git -C "${DOT}" rev-parse HEAD)" ]; then
+    git -C "${DOT}" reset --hard --quiet origin/master 2>>"${LOG}" \
+      && log "dotfiles: $(git -C "${DOT}" rev-parse --short HEAD) (reset to origin/master)" \
+      && record_head \
+      && return 0
+  fi
+  log "dotfiles: local commits on top of origin/master, staying at $(git -C "${DOT}" rev-parse --short HEAD)"
 }
 
 sync_pi_config() {
