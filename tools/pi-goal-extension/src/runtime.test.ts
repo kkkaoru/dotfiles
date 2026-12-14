@@ -310,6 +310,29 @@ it("closes a goal whose only owned job already finished with its notice queued",
   expect(runtime.state?.status).toBe("complete");
   tmux.stop();
 });
+it("forgets an owned task once its job stops running", () => {
+  const { host, runtime } = setup();
+  let running: string[] = ["owned"];
+  const tmux: ActivityProvider = new ActivityProvider(host.bus, () => ({
+    source: "tmux",
+    ownsContinuation: false,
+    pendingDelivery: false,
+    tasks: running,
+  }));
+  tmux.start("session");
+  runtime.start({ objective: "task", tokenBudget: null });
+  runtime.begin();
+  announceTask(host.bus, { sessionId: "session", name: "owned" });
+  expect(runtime.state?.tasks).toStrictEqual(["owned"]);
+  running = [];
+  runtime.recordTool("read");
+  runtime.end(null);
+  // A finished job must not stay in the saved goal state, or every later turn rewrites a list
+  // that only grows and still claims the work is running.
+  expect(runtime.state?.tasks).toStrictEqual([]);
+  expect(() => runtime.update("complete", "claimed done")).not.toThrow();
+  tmux.stop();
+});
 it("names the owned task that blocks completion", () => {
   const { host, runtime } = setup();
   const tmux: ActivityProvider = new ActivityProvider(host.bus, () => ({

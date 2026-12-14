@@ -42,7 +42,7 @@ it("registers and executes the parallel tmux tool", async () => {
   expect(tool.name).toBe("tmux_exec");
   expect(tool.executionMode).toBe("parallel");
   expect(tool.description).toContain("duration-uncertain");
-  expect(tool.promptGuidelines.join(" ")).toContain("when in doubt, detach it");
+  expect(tool.promptGuidelines.join(" ")).toContain("belongs in the foreground");
   expect(tool.promptGuidelines.join(" ")).toContain("foreground bash only");
   const controller = new globalThis.AbortController();
   const result = await tool.execute(

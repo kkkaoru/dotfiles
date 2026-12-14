@@ -98,6 +98,26 @@ it("requires initialization and commits launch/completion before execution/deliv
   await expect(host.exec("sh", [])).rejects.toThrow("not ready");
 });
 
+it("appends one session entry for a launch recorded twice with the same payload", async () => {
+  const { host, original, context, handlers } = fixture();
+  await handlers.get("session_start")?.({}, context);
+  const launch = createTmuxLaunch({
+    command: "echo ok",
+    id: 1,
+    namespace: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  });
+  // Launch preparation records it, then trackLaunch records the identical payload again.
+  await host.prepareLaunch?.(launch);
+  host.appendEntry?.("pi-tmux-launch-v2", launch);
+  await host.flush?.();
+  expect(original.appendEntry).toHaveBeenCalledOnce();
+  const rescheduled = { ...launch, estimatedCompletionAt: new Date(0).toISOString() };
+  host.appendEntry?.("pi-tmux-launch-v2", rescheduled);
+  await host.flush?.();
+  expect(original.appendEntry).toHaveBeenCalledTimes(2);
+  await handlers.get("session_shutdown")?.({}, context);
+});
+
 it("opens persistent storage under the session file and releases its exclusive lock", async () => {
   const { mkdir } = await import("node:fs/promises");
   const { lock } = await import("proper-lockfile");

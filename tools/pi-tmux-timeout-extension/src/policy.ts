@@ -14,10 +14,11 @@ const INFRASTRUCTURE_WORK_COMMAND =
 const DATA_WORK_COMMAND =
   /\b(?:alembic|backfill|dbt\b|flyway|liquibase|migration|prisma\s+migrate|train(?:ing)?)\b/iu;
 const EXTERNAL_COMMAND = /\b(?:curl|rsync|scp|ssh|wget)\b/iu;
-const BROAD_INSPECTION_COMMAND = /\b(?:du\s+-|find\s+[^;&|]*|git\s+diff\s+--stat\b)/iu;
+const BROAD_INSPECTION_COMMAND = /\b(?:du\s+-|find\s+[^;&|]*)/iu;
+// Build runners and media jobs have no upper bound worth waiting on in the foreground.
+const BUILD_WORK_COMMAND =
+  /\b(?:bunx|cmake|dotnet|ffmpeg|ffprobe|gradle|just|make|mvn|ninja|npx|yt-dlp)\b/iu;
 const TMUX_COMMAND = /(?:^|\s)tmux(?:\s|$)/iu;
-const CONFIDENTLY_SHORT_LOCAL_COMMAND =
-  /^\s*(?:(?:(?:date|echo|false|ls|printf|pwd|true|uname|which)\b|command\s+-v\b|git\s+(?:branch|rev-parse|status)\b)[^;&|]*(?:\s*(?:&&|\|\||;)\s*|$))+\s*$/iu;
 const POTENTIALLY_BLOCKING_COMMANDS = [
   LONG_RUNNING_COMMAND,
   PACKAGE_WORK_COMMAND,
@@ -26,6 +27,7 @@ const POTENTIALLY_BLOCKING_COMMANDS = [
   DATA_WORK_COMMAND,
   EXTERNAL_COMMAND,
   BROAD_INSPECTION_COMMAND,
+  BUILD_WORK_COMMAND,
 ] as const satisfies readonly RegExp[];
 
 export interface MutableBashInput {
@@ -49,19 +51,16 @@ function isPotentiallyBlocking(command: string): boolean {
   return POTENTIALLY_BLOCKING_COMMANDS.some((pattern: RegExp): boolean => pattern.test(command));
 }
 
-function isConfidentlyShortLocal(command: string): boolean {
-  return CONFIDENTLY_SHORT_LOCAL_COMMAND.test(command);
-}
-
 function shouldRunInBackground(input: MutableBashInput, longRunningTimeout: number): boolean {
-  const hasLongTimeout = input.timeout !== undefined && input.timeout >= longRunningTimeout;
-  const hasNoForegroundBudget = input.timeout === undefined;
-  return (
-    isEligibleCommand(input.command) &&
-    (hasLongTimeout ||
-      (hasNoForegroundBudget &&
-        (isPotentiallyBlocking(input.command) || !isConfidentlyShortLocal(input.command))))
-  );
+  if (!isEligibleCommand(input.command)) {
+    return false;
+  }
+  // An explicit timeout is a decision, not a hint: a short one keeps the call in the foreground.
+  if (input.timeout !== undefined) {
+    return input.timeout >= longRunningTimeout;
+  }
+  // Without a budget, detach only work that is known to block. Detaching everything that merely was not on a short whitelist turned trivial commands into jobs: the agent then read a log file for output a foreground call would have returned, and a long session accumulated thousands.
+  return isPotentiallyBlocking(input.command);
 }
 
 /** Today's times need no date, so a running row stays short; another day keeps `MM-DD`. */

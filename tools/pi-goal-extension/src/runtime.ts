@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import {
   type ActivityBus,
+  type ActivitySnapshot,
   pendingOwnedTasks,
   queryActivity,
   subscribeStreamLoopRecovery,
@@ -302,9 +303,12 @@ export class GoalRuntime {
   }
 
   #auditProgress(): void {
-    const goal: GoalState | null = this.#goal;
-    if (goal?.status !== "active") return;
+    const active: GoalState | null = this.#goal;
+    if (active?.status !== "active") return;
     const activity = queryActivity(this.#host.bus, this.#host.sessionId);
+    // A finished job never blocks again. Keeping its name forever grew each saved goal state to
+    // tens of kilobytes in a long session, because every turn rewrote the whole list.
+    const goal: GoalState = this.#pruneFinishedTasks(active, activity);
     const waiting: boolean =
       (goal.wait !== null && goal.wait.until > Date.now()) ||
       activity.some(
@@ -325,6 +329,24 @@ export class GoalRuntime {
         ? "Three consecutive goal turns ended without tool evidence or a verified wait."
         : goal.reason,
     });
+  }
+
+  #pruneFinishedTasks(
+    goal: GoalState,
+    activity: readonly ActivitySnapshot[],
+  ): GoalState {
+    // Without a tmux snapshot there is no evidence either way; keep the names so the completion
+    // guard in #blockingTasks still refuses to close a goal whose owned work is unaccounted for.
+    if (
+      goal.tasks.length === 0 ||
+      !activity.some((snapshot) => snapshot.source === "tmux")
+    )
+      return goal;
+    const running = new Set(
+      activity.flatMap((snapshot) => pendingOwnedTasks(snapshot, goal.tasks)),
+    );
+    const tasks = goal.tasks.filter((name) => running.has(name));
+    return tasks.length === goal.tasks.length ? goal : { ...goal, tasks };
   }
 
   compactionFinished(succeeded: boolean): void {

@@ -8,6 +8,7 @@ import type { CompletionDeliveryContext } from "./delivery.ts";
 import { DurableTmuxState } from "./durable-state.ts";
 import { acquireDirectoryLease, isLockHeldError } from "./lock-lease.ts";
 import { TMUX_SESSION_ENTRY_TYPE, TMUX_COMPLETED_ENTRY_TYPE } from "./persistence.ts";
+import { SessionEntryLog } from "./session-entry-log.ts";
 
 const LOCK_HELD_WARNING =
   "Pi Durable tmux unavailable: another Pi process holds this session lock. Close the other session and run /reload or /tmux-tasks to take over." satisfies string;
@@ -271,9 +272,9 @@ class DurableSession {
 
 export function durableTmuxHost(original: TmuxExtensionHost): TmuxExtensionHost {
   const session = new DurableSession();
+  const entryLog = new SessionEntryLog(() => session.requireState(), original.appendEntry);
   const persist = (type: string, data: unknown): void => {
-    const snapshot: unknown = globalThis.structuredClone(data);
-    session.requireState().save(type, snapshot, () => original.appendEntry?.(type, snapshot));
+    entryLog.write(type, data);
   };
   return {
     ...original,

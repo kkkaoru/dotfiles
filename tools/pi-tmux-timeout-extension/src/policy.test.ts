@@ -40,22 +40,25 @@ it("uses a thirty-second foreground budget for Pi bash calls", () => {
 it("detaches potentially blocking Pi commands without a foreground budget", () => {
   expect(shouldDetachBash({ command: "bun run check" })).toBe(true);
   expect(shouldDetachBash({ command: "uv run pytest" })).toBe(true);
-  expect(shouldDetachBash({ command: "python custom-workflow.py" })).toBe(true);
+  expect(shouldDetachBash({ command: "make check" })).toBe(true);
+  expect(shouldDetachBash({ command: "ffmpeg -i in.mp4 out.mkv" })).toBe(true);
   expect(shouldDetachBash({ command: "docker run --rm app" })).toBe(true);
   expect(shouldDetachBash({ command: "wrangler deploy" })).toBe(true);
   expect(shouldDetachBash({ command: "alembic upgrade head" })).toBe(true);
   expect(shouldDetachBash({ command: "curl https://example.com/status" })).toBe(true);
-  expect(shouldDetachBash({ command: "git diff --stat -- app" })).toBe(true);
+  expect(shouldDetachBash({ command: "git diff --stat -- app" })).toBe(false);
   expect(shouldDetachBash({ command: "command -v actionlint && actionlint workflow.yml" })).toBe(
     true,
   );
 });
 
-it("keeps bounded or confidently short local Pi commands in foreground", () => {
+it("keeps bounded or ordinary local Pi commands in the foreground", () => {
   expect(shouldDetachBash({ command: "curl https://example.com/status", timeout: 10 })).toBe(false);
+  expect(shouldDetachBash({ command: "bun test", timeout: 29 })).toBe(false);
   expect(shouldDetachBash({ command: "git status --short" })).toBe(false);
   expect(shouldDetachBash({ command: "echo ok && git status --short" })).toBe(false);
   expect(shouldDetachBash({ command: "rg -n TODO src", timeout: 20 })).toBe(false);
+  expect(shouldDetachBash({ command: "python custom-workflow.py" })).toBe(false);
   expect(shouldDetachBash({ command: "tmux new-session -d 'bun run check'", timeout: 300 })).toBe(
     false,
   );
@@ -69,6 +72,7 @@ it("uses a thirty-second foreground budget for Claudex bash calls", () => {
 it("backgrounds uncertain Claudex work without overriding explicit choices", () => {
   expect(shouldBackgroundClaudexBash({ command: "bun run check" })).toBe(true);
   expect(shouldBackgroundClaudexBash({ command: "gh run watch 123" })).toBe(true);
+  expect(shouldBackgroundClaudexBash({ command: "rg -n TODO src" })).toBe(false);
   expect(
     shouldBackgroundClaudexBash({ command: "curl https://example.com", timeout: 10_000 }),
   ).toBe(false);
