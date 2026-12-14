@@ -30,7 +30,8 @@ mkdir -p "$fixture/bin"
 printf '#!/bin/sh\nexit 1\n' > "$fixture/bin/bun"
 printf '#!/bin/sh\nexit 1\n' > "$fixture/bin/winget"
 chmod +x "$fixture/bin/bun" "$fixture/bin/winget"
-run() { HOME="$home" PATH="$fixture/bin:$PATH" bash "$dot/scripts/my-win-update.sh" "$@"; }
+# Reuse this shell: on Windows `bash` on PATH is the WSL launcher, which has no distribution.
+run() { HOME="$home" PATH="$fixture/bin:$PATH" "${BASH:-bash}" "$dot/scripts/my-win-update.sh" "$@"; }
 run > "$fixture/run.log" 2>&1 || fail "update run failed: $(cat "$fixture/run.log")"
 
 cmp "$dot/.pi/agent/settings.json" "$home/.pi/agent/settings.json" || fail 'settings not synced'
@@ -84,5 +85,5 @@ grep -q 'local commits on top of origin/master' "$home/.local/state/my-win-updat
 run --status > "$fixture/status.log" 2>&1 || fail 'status failed'
 grep -q '^pi: ' "$fixture/status.log" || fail 'status missing pi line'
 
-if bash "$dot/scripts/my-win-update.sh" --bogus >/dev/null 2>&1; then fail 'accepted a bad flag'; fi
+if "${BASH:-bash}" "$dot/scripts/my-win-update.sh" --bogus >/dev/null 2>&1; then fail 'accepted a bad flag'; fi
 printf 'ok\n'
