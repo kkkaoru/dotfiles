@@ -386,3 +386,24 @@ Greedy output is identical between the two backends and to the previous build on
 prompt (`Hello, world. It's a nice day today, isn't it?`). Core ML decode is still 6.6× slower
 than MLX (16.85 ms against 2.55 ms) and its prefill is 5.8× slower (194 ms against 33.7 ms),
 which is why the service keeps `--backend gpu`.
+
+## 10. Pass five: Core ML palettized constants (tried, rejected)
+
+The Core ML path still dequantized every 4-bit weight to fp16 on the host at load. The next idea
+was to keep the weights compressed inside the model: store each 4-bit weight as a uint4 index
+tensor plus a per-64-element fp16 lookup table, expanded by `constexpr_lut_to_dense` (an iOS 18
+op, so the model moves to specification version 9 / CoreML8). The implementation was numerically
+exact — the LUT reproduced MLX's dequantize bit-for-bit, and a palettized decoder matched the
+dense one on the tiny model — but Core ML's runtime did not fold the LUT at compile time:
+
+| metric (`--backend npu`) | dense resident | palettized | change |
+|---|---|---|---|
+| load, cold | 2.34 s | 17.08 s | ~7× slower |
+| load, warm | 0.14 s | 4.14 s | ~29× slower |
+| prefill 22 tokens | 37.9–40.5 ms | 502.9–562.2 ms | ~13× slower |
+| prefill 500 tokens | 174.1–445.9 ms | 5414.6–5747.8 ms | ~13–31× slower |
+| decode step | 26.1–28.9 ms | 100.2–170.0 ms | ~4–6× slower |
+
+The compiled chunk model was 33 MB against 67 MB dense, so the LUT was being expanded to fp16 on
+every prediction (~547M weights, ~1.1 GB per pass). The change was reverted; the shipped binary
+is the pass-four build, and Core ML remains a `--backend npu` fallback behind `--backend gpu`.
