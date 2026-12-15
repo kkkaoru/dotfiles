@@ -20,12 +20,32 @@ public final class PlamoTokenizer {
         private(set) var offset = 0
 
         mutating func int32() throws -> Int32 {
-            let value = try integer(byteCount: 4)
-            return Int32(bitPattern: UInt32(truncatingIfNeeded: value))
+            Int32(bitPattern: try uint32())
         }
 
         mutating func int64() throws -> Int64 {
-            Int64(bitPattern: UInt64(truncatingIfNeeded: try integer(byteCount: 8)))
+            Int64(bitPattern: try uint64())
+        }
+
+        mutating func int32s(_ count: Int) throws -> [Int32] {
+            let byteCount = count * 4
+            guard count >= 0, offset + byteCount <= bytes.count else {
+                throw PlamoError.corruptTokenizerBlob(reason: "truncated at \(offset)")
+            }
+            let start = offset
+            offset += byteCount
+            return bytes.withUnsafeBytes { raw in
+                var values = [Int32](repeating: 0, count: count)
+                values.withUnsafeMutableBufferPointer { destination in
+                    guard let destinationBase = destination.baseAddress else { return }
+                    for index in 0..<count {
+                        let value = raw.loadUnaligned(
+                            fromByteOffset: start + index * 4, as: UInt32.self)
+                        destinationBase[index] = Int32(bitPattern: UInt32(littleEndian: value))
+                    }
+                }
+                return values
+            }
         }
 
         mutating func raw(_ count: Int) throws -> ArraySlice<UInt8> {
@@ -37,12 +57,27 @@ public final class PlamoTokenizer {
         }
 
         /// Little-endian, as `scripts/dump-tokenizer.py` writes it.
-        private mutating func integer(byteCount: Int) throws -> UInt64 {
-            var value: UInt64 = 0
-            for (index, byte) in try raw(byteCount).enumerated() {
-                value |= UInt64(byte) << (8 * index)
+        private mutating func uint32() throws -> UInt32 {
+            guard offset + 4 <= bytes.count else {
+                throw PlamoError.corruptTokenizerBlob(reason: "truncated at \(offset)")
             }
-            return value
+            let value = bytes.withUnsafeBytes {
+                $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)
+            }
+            offset += 4
+            return UInt32(littleEndian: value)
+        }
+
+        /// Little-endian, as `scripts/dump-tokenizer.py` writes it.
+        private mutating func uint64() throws -> UInt64 {
+            guard offset + 8 <= bytes.count else {
+                throw PlamoError.corruptTokenizerBlob(reason: "truncated at \(offset)")
+            }
+            let value = bytes.withUnsafeBytes {
+                $0.loadUnaligned(fromByteOffset: offset, as: UInt64.self)
+            }
+            offset += 8
+            return UInt64(littleEndian: value)
         }
     }
 
@@ -76,12 +111,10 @@ public final class PlamoTokenizer {
         guard try reader.raw(4).elementsEqual(Data("PLT1".utf8)) else {
             throw PlamoError.corruptTokenizerBlob(reason: "bad magic")
         }
-        rowCount = Int(try reader.int32())
-        guard rowCount >= 0 else { throw PlamoError.corruptTokenizerBlob(reason: "row count") }
-        var table = [Int32]()
-        table.reserveCapacity(rowCount * PlamoTokenizer.columns)
-        for _ in 0..<(rowCount * PlamoTokenizer.columns) { table.append(try reader.int32()) }
-        self.table = table
+        let rows = Int(try reader.int32())
+        guard rows >= 0 else { throw PlamoError.corruptTokenizerBlob(reason: "row count") }
+        rowCount = rows
+        table = try reader.int32s(rows * PlamoTokenizer.columns)
 
         let pairCount = Int(try reader.int32())
         guard pairCount >= 0 else { throw PlamoError.corruptTokenizerBlob(reason: "pair count") }
@@ -89,10 +122,7 @@ public final class PlamoTokenizer {
         for _ in 0..<pairCount { suffixIDs[try reader.int64()] = try reader.int32() }
         self.suffixIDs = suffixIDs
 
-        var byteTokens = [Int32]()
-        byteTokens.reserveCapacity(PlamoTokenizer.byteTokenCount)
-        for _ in 0..<PlamoTokenizer.byteTokenCount { byteTokens.append(try reader.int32()) }
-        self.byteTokens = byteTokens
+        byteTokens = try reader.int32s(PlamoTokenizer.byteTokenCount)
 
         let tokenCount = Int(try reader.int32())
         guard tokenCount >= 0 else { throw PlamoError.corruptTokenizerBlob(reason: "token count") }

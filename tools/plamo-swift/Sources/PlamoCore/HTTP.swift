@@ -47,13 +47,44 @@ public struct HTTPResponse: Sendable, Equatable {
 public enum HTTPRequestParser {
     /// The largest body accepted: a longer `content-length` is a 400.
     public static let maximumBodyBytes = 4 << 20
-    private static let terminator = Data("\r\n\r\n".utf8)
     private static let lineBreakText = "\r\n"
 
     /// Offset just past the blank line, or nil while the head is still incomplete.
     public static func headerEnd(in data: Data) -> Int? {
-        guard let range = data.range(of: terminator) else { return nil }
-        return data.distance(from: data.startIndex, to: range.upperBound)
+        data.withUnsafeBytes { raw -> Int? in
+            guard let base = raw.baseAddress, raw.count >= 4 else { return nil }
+            let bytes = base.bindMemory(to: UInt8.self, capacity: raw.count)
+            let count = raw.count
+            let carriageReturn = SIMD16<UInt8>(repeating: 13)
+            let noHits = SIMDMask<SIMD16<Int8>>(repeating: false)
+            var index = 0
+            while index + Vector.lanes <= count {
+                let chunk = UnsafeRawPointer(bytes).advanced(by: index)
+                    .loadUnaligned(as: SIMD16<UInt8>.self)
+                let hits = chunk .== carriageReturn
+                if hits != noHits {
+                    for lane in 0..<Vector.lanes where hits[lane] {
+                        let position = index + lane
+                        guard position + 3 < count else { break }
+                        if bytes[position + 1] == 10, bytes[position + 2] == 13,
+                            bytes[position + 3] == 10
+                        {
+                            return position + 4
+                        }
+                    }
+                }
+                index += Vector.lanes
+            }
+            while index <= count - 4 {
+                if bytes[index] == 13, bytes[index + 1] == 10, bytes[index + 2] == 13,
+                    bytes[index + 3] == 10
+                {
+                    return index + 4
+                }
+                index += 1
+            }
+            return nil
+        }
     }
 
     /// The `content-length` header, or 0 when the request carries none.

@@ -28,3 +28,33 @@ import Testing
     let head = Data("nonsense\r\n\r\n".utf8)
     #expect(throws: PlamoError.self) { try HTTPRequestParser.parse(head: head, body: Data()) }
 }
+
+@Test func findsAHeaderTerminatorInTheFirstVector() {
+    let data = Data("GET / HTTP/1.1\r\n\r\n".utf8)
+    #expect(HTTPRequestParser.headerEnd(in: data) == data.count)
+}
+
+@Test func findsAHeaderTerminatorInTheTail() {
+    let data = Data(repeating: 0x61, count: 20) + Data("\r\n\r\n".utf8)
+    #expect(HTTPRequestParser.headerEnd(in: data) == data.count)
+}
+
+@Test func ignoresACarriageReturnWithoutEnoughBytesAfterIt() {
+    let data = Data(repeating: 0x61, count: 15) + Data([13])
+    #expect(HTTPRequestParser.headerEnd(in: data) == nil)
+}
+
+@Test func ignoresACarriageReturnThatIsNotATerminator() {
+    var bytes = [UInt8](repeating: 0x61, count: 32)
+    bytes[10] = 13
+    #expect(HTTPRequestParser.headerEnd(in: Data(bytes)) == nil)
+}
+
+@Test func ignoresALongHeadWithoutACarriageReturn() {
+    let data = Data(repeating: 0x61, count: 32)
+    #expect(HTTPRequestParser.headerEnd(in: data) == nil)
+}
+
+@Test func rejectsAHeadShorterThanATerminator() {
+    #expect(HTTPRequestParser.headerEnd(in: Data([13, 10])) == nil)
+}
