@@ -531,6 +531,46 @@
     "cloudflare-workers-ai": {
       "headers": { "x-session-affinity": "pi-agent" },
       "modelOverrides": {
+        "@cf/deepseek-ai/deepseek-v4.1-flash-1214": {
+          "contextWindow": 262144,
+          "maxTokens": 65536,
+          "thinkingLevelMap": {
+            "off": "none",
+            "minimal": null,
+            "low": "low",
+            "medium": null,
+            "high": "high",
+            "xhigh": null,
+            "max": "max"
+          },
+          "compat": {
+            "supportsStore": false,
+            "supportsReasoningEffort": true,
+            "supportsStrictMode": true,
+            "maxTokensField": "max_completion_tokens",
+            "supportsLongCacheRetention": false,
+            "sendSessionAffinityHeaders": true,
+            "requiresReasoningContentOnAssistantMessages": true,
+            "thinkingFormat": "openai"
+          },
+          "samplingParams": {
+            "temperature": 1.0,
+            "top_p": 0.95
+          },
+          "inputLimits": {
+            "maxRequestBytes": 10000000,
+            "images": {
+              "maxPerMessage": 4,
+              "maxPerRequest": 8,
+              "resize": {
+                "maxWidth": 1568,
+                "maxHeight": 1568,
+                "maxBytes": 262144,
+                "jpegQuality": 75
+              }
+            }
+          }
+        },
         "@cf/deepseek-ai/deepseek-v4.1-flash-1017": {
           "contextWindow": 262144,
           "maxTokens": 65536,
@@ -560,25 +600,90 @@
         {
           "id": "workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1214",
           "name": "DeepSeek V4.1 Flash 1214",
-          "contextWindow": 1048576,
+          "contextWindow": 262144,
           "maxTokens": 65536,
           "reasoning": true,
           "input": ["text", "image"],
+          "samplingParams": {
+            "temperature": 1.0,
+            "top_p": 0.95
+          },
           "cost": { "input": 0.3, "output": 1.2, "cacheRead": 0.006, "cacheWrite": 0 },
-          "thinkingLevelMap": { "minimal": null, "low": null, "medium": null, "high": "high", "max": "max" },
+          "thinkingLevelMap": {
+            "off": "none",
+            "minimal": null,
+            "low": "low",
+            "medium": null,
+            "high": "high",
+            "xhigh": null,
+            "max": "max"
+          },
           "compat": {
             "supportsStore": false,
-            "supportsReasoningEffort": false,
-            "maxTokensField": "max_tokens",
+            "supportsReasoningEffort": true,
+            "supportsStrictMode": true,
+            "maxTokensField": "max_completion_tokens",
+            "supportsLongCacheRetention": false,
+            "sendSessionAffinityHeaders": true,
             "requiresReasoningContentOnAssistantMessages": true,
-            "thinkingFormat": "deepseek"
+            "thinkingFormat": "openai"
           },
           "inputLimits": {
-            "images": { "resize": { "maxWidth": 2000, "maxHeight": 2000, "maxBytes": 4718592, "jpegQuality": 80 } }
+            "maxRequestBytes": 10000000,
+            "images": {
+              "maxPerMessage": 4,
+              "maxPerRequest": 8,
+              "resize": {
+                "maxWidth": 1568,
+                "maxHeight": 1568,
+                "maxBytes": 262144,
+                "jpegQuality": 75
+              }
+            }
           }
         }
       ],
       "modelOverrides": {
+        "workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1214": {
+          "contextWindow": 262144,
+          "maxTokens": 65536,
+          "thinkingLevelMap": {
+            "off": "none",
+            "minimal": null,
+            "low": "low",
+            "medium": null,
+            "high": "high",
+            "xhigh": null,
+            "max": "max"
+          },
+          "compat": {
+            "supportsStore": false,
+            "supportsReasoningEffort": true,
+            "supportsStrictMode": true,
+            "maxTokensField": "max_completion_tokens",
+            "supportsLongCacheRetention": false,
+            "sendSessionAffinityHeaders": true,
+            "requiresReasoningContentOnAssistantMessages": true,
+            "thinkingFormat": "openai"
+          },
+          "samplingParams": {
+            "temperature": 1.0,
+            "top_p": 0.95
+          },
+          "inputLimits": {
+            "maxRequestBytes": 10000000,
+            "images": {
+              "maxPerMessage": 4,
+              "maxPerRequest": 8,
+              "resize": {
+                "maxWidth": 1568,
+                "maxHeight": 1568,
+                "maxBytes": 262144,
+                "jpegQuality": 75
+              }
+            }
+          }
+        },
         "workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017": {
           "contextWindow": 262144,
           "maxTokens": 65536,

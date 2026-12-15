@@ -14,6 +14,10 @@
         "reserveTokens": 131072,
         "keepRecentTokens": 20000
       },
+      "cloudflare-workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1214": {
+        "reserveTokens": 131072,
+        "keepRecentTokens": 20000
+      },
       "cloudflare-ai-gateway/workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017": {
         "reserveTokens": 131072,
         "keepRecentTokens": 20000
