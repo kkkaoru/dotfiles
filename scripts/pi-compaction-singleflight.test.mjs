@@ -725,6 +725,9 @@ function createPriorityHarness() {
     compactionWait = undefined;
     onSettled = undefined;
     agent = {
+      clearSteeringQueue: () => {
+        events.push("agent.clearSteeringQueue");
+      },
       abort: () => {
         events.push("agent.abort");
         this._isAgentRunActive = false;
@@ -736,8 +739,31 @@ function createPriorityHarness() {
       return this._isAgentRunActive;
     }
 
+    _emit(event) {
+      events.push(`emit:${event.type}`);
+    }
+
     _emitQueueUpdate() {
       events.push(`queue:${this._steeringMessages.join(",")}`);
+      this._emit({
+        type: "queue_update",
+        steering: [...this._steeringMessages],
+        followUp: [...this._followUpMessages],
+      });
+    }
+
+    deliverGracefulSteering() {
+      const delivered = this._steeringMessages.splice(0);
+      this._emitQueueUpdate();
+      for (const text of delivered) {
+        events.push(`gracefulDeliver:${text}`);
+        this._emit({
+          type: "message_start",
+          message: { role: "user", content: [{ type: "text", text }] },
+        });
+      }
+      this._isAgentRunActive = false;
+      this.idleWait?.resolve();
     }
 
     abortRetry() {
@@ -813,7 +839,14 @@ function createPriorityHarness() {
     }
 
     async prompt(text, options) {
-      events.push(`prompt:${options?.source ?? "interactive"}:${options?.streamingBehavior ?? "direct"}:${text}`);
+      events.push(
+        `prompt:${options?.source ?? "interactive"}:${options?.streamingBehavior ?? "direct"}:${text}`,
+      );
+      if (this.isStreaming && options?.streamingBehavior === "steer") {
+        this._steeringMessages.push(text);
+        this._emitQueueUpdate();
+        return;
+      }
       if (this.isStreaming && options?.streamingBehavior === "followUp") {
         this._followUpMessages.push(text);
         return;
@@ -862,10 +895,46 @@ function createPriorityHarness() {
   return { FakeInteractiveMode, FakeSession, events };
 }
 
-test("user steer preempts a running turn, blocks extension follow-ups, and replays them after", async () => {
+test("user steer delivers gracefully without aborting when the active turn finishes within the grace window", async () => {
   const { FakeInteractiveMode, FakeSession, events } = createPriorityHarness();
-  assert.equal(installUserPromptPriority(FakeSession, FakeInteractiveMode), "installed");
-  assert.equal(installUserPromptPriority(FakeSession, FakeInteractiveMode), "already-installed");
+  assert.equal(
+    installUserPromptPriority(FakeSession, FakeInteractiveMode, { graceMs: 60 }),
+    "installed",
+  );
+  assert.equal(
+    installUserPromptPriority(FakeSession, FakeInteractiveMode, { graceMs: 60 }),
+    "already-installed",
+  );
+
+  const session = new FakeSession();
+  session._isAgentRunActive = true;
+
+  await session.prompt("check subtitles gracefully", { streamingBehavior: "steer" });
+  // No immediate abort while the active turn is still within the grace window.
+  assert.equal(events.includes("agent.abort"), false);
+  // Extension wakeups still cannot cut in ahead of the pending user steering message.
+  await session.prompt("tmux completion batch", {
+    source: "extension",
+    streamingBehavior: "followUp",
+  });
+  assert.equal(events.includes("prompt:extension:followUp:tmux completion batch"), false);
+
+  // Active turn finishes within 15ms and consumes the user steering message natively.
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  session.deliverGracefulSteering();
+  await session._emitAgentSettled();
+
+  // Wait past the original 60ms grace deadline to verify the timer was cancelled and no abort fires.
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(events.includes("agent.abort"), false);
+  const userIdx = events.indexOf("gracefulDeliver:check subtitles gracefully");
+  const extIdx = events.indexOf("prompt:extension:followUp:tmux completion batch");
+  assert.ok(userIdx !== -1 && extIdx !== -1 && userIdx < extIdx);
+});
+
+test("user steer escalates to abort only after the grace window expires on a stuck turn", async () => {
+  const { FakeInteractiveMode, FakeSession, events } = createPriorityHarness();
+  installUserPromptPriority(FakeSession, FakeInteractiveMode, { graceMs: 40 });
 
   const session = new FakeSession();
   session._isAgentRunActive = true;
@@ -874,7 +943,6 @@ test("user steer preempts a running turn, blocks extension follow-ups, and repla
   session.onSettled = async () => {
     if (settledTriggered) return;
     settledTriggered = true;
-    // Simulate tmux/loop extension firing a followUp as soon as the aborted run settles.
     await session.prompt("tmux completion batch", {
       deliverAs: "followUp",
       source: "extension",
@@ -882,14 +950,18 @@ test("user steer preempts a running turn, blocks extension follow-ups, and repla
     });
   };
 
-  // Trigger preemption while a tool/stream is active, plus a second rapid user message.
   await session.prompt("check subtitles now", { streamingBehavior: "steer" });
   await session.prompt("also check youtube delivery", { streamingBehavior: "steer" });
-  // Simulate the aborted run reaching _emitAgentSettled while preemption is armed.
+  // Immediately after submit, no abort has happened yet.
+  assert.equal(events.includes("agent.abort"), false);
+
+  // Wait past the 40ms grace deadline so the stuck turn is aborted and the user prompt runs.
+  await new Promise((resolve) => setTimeout(resolve, 90));
   await session._emitAgentSettled();
+  await new Promise((resolve) => setTimeout(resolve, 30));
 
-  await new Promise((resolve) => setTimeout(resolve, 40));
-
+  assert.ok(events.includes("agent.abort"));
+  assert.ok(events.includes("agent.clearSteeringQueue"));
   const userPromptIndex = events.indexOf(
     "prompt:interactive:direct:check subtitles now\n\nalso check youtube delivery",
   );
@@ -897,48 +969,59 @@ test("user steer preempts a running turn, blocks extension follow-ups, and repla
   assert.notEqual(userPromptIndex, -1);
   assert.notEqual(extPromptIndex, -1);
   assert.ok(userPromptIndex < extPromptIndex, `expected user before extension: ${events.join(" -> ")}`);
-  assert.ok(events.includes("agent.abort"));
   assert.deepEqual(session._steeringMessages, []);
-  // Threshold compaction was skipped on the preempted user turn so it did not stall the prompt.
   assert.equal(events.includes("autoCompact:threshold"), false);
 });
 
-test("user steer aborts threshold compaction and retry sleep, while overflow compaction still completes first", async () => {
+test("compaction finishes gracefully within the grace window, aborts threshold compaction when slow, and never aborts overflow compaction", async () => {
   const { FakeInteractiveMode, FakeSession, events } = createPriorityHarness();
-  installUserPromptPriority(FakeSession, FakeInteractiveMode);
+  installUserPromptPriority(FakeSession, FakeInteractiveMode, { graceMs: 45 });
 
   const session = new FakeSession();
   const mode = new FakeInteractiveMode(session);
 
-  // 1. Threshold compaction is immediately aborted when the user submits via Enter (steer).
-  const thresholdRun = session._runAutoCompaction("threshold");
-  session.isRetrying = true;
+  // 1. Fast threshold compaction finishes within grace window -> NO abortCompaction.
+  const fastCompaction = session._runAutoCompaction("threshold");
+  mode.queueCompactionMessage("quick follow-up", "steer");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  session.compactionWait.resolve();
+  await fastCompaction;
+  await mode.flushCompactionQueue();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(events.includes("abortCompaction"), false);
+  assert.ok(events.includes("prompt:interactive:steer:quick follow-up"));
+
+  // 2. Slow threshold compaction exceeds grace window -> aborted to serve user prompt.
+  events.length = 0;
+  const slowCompaction = session._runAutoCompaction("threshold");
   mode.queueCompactionMessage("urgent user instruction", "steer");
-  await thresholdRun;
-  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(events.includes("abortCompaction"), false);
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  await slowCompaction;
+  await new Promise((resolve) => setTimeout(resolve, 30));
   assert.ok(events.includes("abortCompaction"));
-  assert.ok(events.includes("abortRetry"));
   assert.ok(events.includes("prompt:interactive:direct:urgent user instruction"));
 
-  // 2. Overflow compaction is NOT aborted, but extensions stay deferred until the user runs.
+  // 3. Overflow compaction is NEVER aborted even past the grace window, and blocks extensions.
   events.length = 0;
   const overflowRun = session._runAutoCompaction("overflow");
   mode.queueCompactionMessage("after overflow", "steer");
   await session.prompt("loop tick", { source: "extension", streamingBehavior: "followUp" });
+  await new Promise((resolve) => setTimeout(resolve, 70));
   assert.equal(events.includes("abortCompaction"), false);
   assert.equal(events.includes("prompt:extension:followUp:loop tick"), false);
   session.compactionWait.resolve();
   await overflowRun;
   await mode.flushCompactionQueue();
-  await new Promise((resolve) => setTimeout(resolve, 40));
+  await new Promise((resolve) => setTimeout(resolve, 30));
   const userIdx = events.indexOf("prompt:interactive:steer:after overflow");
   const extIdx = events.indexOf("prompt:extension:followUp:loop tick");
   assert.ok(userIdx !== -1 && extIdx !== -1 && userIdx < extIdx);
 });
 
-test("keeps slash commands direct, honors Alt+Enter followUp without aborting, and blocks beforeSettle", async () => {
+test("keeps slash commands direct, cancels retry sleep immediately, honors Alt+Enter followUp, and cancels grace timer on clearQueue", async () => {
   const { FakeInteractiveMode, FakeSession, events } = createPriorityHarness();
-  installUserPromptPriority(FakeSession, FakeInteractiveMode);
+  installUserPromptPriority(FakeSession, FakeInteractiveMode, { graceMs: 40 });
 
   const session = new FakeSession();
   session._isAgentRunActive = true;
@@ -953,12 +1036,16 @@ test("keeps slash commands direct, honors Alt+Enter followUp without aborting, a
   await session.prompt("background notice", { source: "extension", streamingBehavior: "followUp" });
   assert.equal(events.includes("prompt:extension:followUp:background notice"), false);
 
-  // Direct steer() while streaming also triggers immediate preemption.
-  await session.steer("interrupt via steer");
-  assert.ok(events.includes("agent.abort"));
-  await new Promise((resolve) => setTimeout(resolve, 40));
-  assert.ok(events.includes("prompt:interactive:direct:interrupt via steer"));
-  assert.ok(events.includes("prompt:extension:followUp:background notice"));
+  // Retry backoff sleep is cancelled immediately when the user steers.
+  session.isRetrying = true;
+  await session.steer("interrupt retry sleep");
+  assert.ok(events.includes("abortRetry"));
+  assert.equal(events.includes("agent.abort"), false);
+
+  // Clearing the queue during the grace window cancels the escalation timer.
+  session.clearQueue();
+  await new Promise((resolve) => setTimeout(resolve, 70));
+  assert.equal(events.includes("agent.abort"), false);
 
   class MinimalSession {}
   assert.equal(installUserPromptPriority(MinimalSession), "not-needed");

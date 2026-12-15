@@ -21,6 +21,7 @@ const ACTIVE_COMPACTIONS = new WeakSet();
 const AUTO_COMPACTIONS_VISIBLE_TO_CORE = new WeakSet();
 const FOOTER_RENDER_CACHE = new WeakMap();
 const USER_PRIORITY_STATE = new WeakMap();
+const DEFAULT_USER_STEER_GRACE_MS = 5_000;
 const PREEMPTION_IDLE_TIMEOUT_MS = 10_000;
 const PREEMPTION_POLL_INTERVAL_MS = 20;
 const AUTO_CONTROLLER_ACCESS = "this._autoCompactionAbortController.signal";
@@ -679,16 +680,33 @@ export function installExtensionUiRenderDedupe(InteractiveMode) {
   return "installed";
 }
 
+function resolveUserSteerGraceMs(overrideMs) {
+  if (typeof overrideMs === "number" && Number.isFinite(overrideMs) && overrideMs >= 0) {
+    return overrideMs;
+  }
+  const raw = process.env.PI_USER_STEER_GRACE_MS;
+  if (raw !== undefined && raw.trim() !== "") {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return parsed;
+    }
+  }
+  return DEFAULT_USER_STEER_GRACE_MS;
+}
+
 function getUserPriorityState(session) {
   let state = USER_PRIORITY_STATE.get(session);
   if (state === undefined) {
     state = {
       activeCompactionReason: undefined,
+      compactionGraceTimer: undefined,
       deferredExtensions: [],
       deferredUserPrompts: [],
       disposed: false,
       extensionFlushScheduled: false,
+      graceTimer: undefined,
       pendingCompactionUserCount: 0,
+      pendingGraceSteers: [],
       pendingUserFollowUpCount: 0,
       preempting: false,
       preemptionPromise: undefined,
@@ -698,6 +716,29 @@ function getUserPriorityState(session) {
     USER_PRIORITY_STATE.set(session, state);
   }
   return state;
+}
+
+function clearGraceTimer(state) {
+  if (state.graceTimer !== undefined) {
+    clearTimeout(state.graceTimer);
+    state.graceTimer = undefined;
+  }
+}
+
+function clearCompactionGraceTimer(state) {
+  if (state.compactionGraceTimer !== undefined) {
+    clearTimeout(state.compactionGraceTimer);
+    state.compactionGraceTimer = undefined;
+  }
+}
+
+function extractUserMessageText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((part) => part?.type === "text" && typeof part.text === "string")
+    .map((part) => part.text)
+    .join("");
 }
 
 function isExtensionSlashCommand(session, text, options) {
@@ -712,11 +753,42 @@ function hasUserPriority(session, state) {
   return (
     state.preempting ||
     state.userRunDepth > 0 ||
+    state.pendingGraceSteers.length > 0 ||
     state.deferredUserPrompts.length > 0 ||
     state.pendingCompactionUserCount > 0 ||
     state.pendingUserFollowUpCount > 0 ||
     (Array.isArray(session._steeringMessages) && session._steeringMessages.length > 0)
   );
+}
+
+function markDeliveredGraceSteer(state, deliveredText) {
+  if (state.pendingGraceSteers.length === 0) return;
+  const index = state.pendingGraceSteers.findIndex(
+    (entry) => entry.queuedText === deliveredText || entry.text === deliveredText,
+  );
+  if (index !== -1) {
+    state.pendingGraceSteers.splice(index, 1);
+  }
+  if (state.pendingGraceSteers.length === 0) {
+    clearGraceTimer(state);
+  }
+}
+
+function reconcileGraceSteersWithQueue(state, activeSteeringTexts) {
+  if (state.pendingGraceSteers.length === 0) return;
+  const remaining = [...activeSteeringTexts];
+  const stillPending = [];
+  for (const entry of state.pendingGraceSteers) {
+    const matchIndex = remaining.indexOf(entry.queuedText);
+    if (matchIndex !== -1) {
+      remaining.splice(matchIndex, 1);
+      stillPending.push(entry);
+    }
+  }
+  state.pendingGraceSteers = stillPending;
+  if (state.pendingGraceSteers.length === 0) {
+    clearGraceTimer(state);
+  }
 }
 
 function addTemporarySteeringText(session, text) {
@@ -729,7 +801,8 @@ function removeTemporarySteeringTexts(session, batch) {
   if (!Array.isArray(session._steeringMessages) || batch.length === 0) return;
   let removed = false;
   for (const item of batch) {
-    const index = session._steeringMessages.indexOf(item.text);
+    const target = item.queuedText ?? item.text;
+    const index = session._steeringMessages.indexOf(target);
     if (index !== -1) {
       session._steeringMessages.splice(index, 1);
       removed = true;
@@ -741,7 +814,7 @@ function removeTemporarySteeringTexts(session, batch) {
 }
 
 function combineUserPromptBatch(batch) {
-  const combinedText = batch.map((entry) => entry.text).join("\n\n");
+  const combinedText = batch.map((entry) => entry.queuedText ?? entry.text).join("\n\n");
   const combinedImages = [];
   for (const entry of batch) {
     if (Array.isArray(entry.options?.images)) {
@@ -749,9 +822,11 @@ function combineUserPromptBatch(batch) {
     }
   }
   const lastOptions = batch[batch.length - 1]?.options;
+  const alreadyExpanded = batch.some((entry) => entry.alreadyExpanded === true);
   const mergedOptions = {
     ...(lastOptions ?? {}),
     streamingBehavior: undefined,
+    ...(alreadyExpanded ? { expandPromptTemplates: false } : {}),
     ...(combinedImages.length > 0 ? { images: combinedImages } : {}),
   };
   return { text: combinedText, options: mergedOptions };
@@ -866,16 +941,102 @@ function startPreemptedUserDrain(session, state, originalPrompt) {
   return run;
 }
 
-/** Keep user instructions strictly ahead of in-flight work and automated extension wakeups:
- *  - Interactive steer/submit immediately preempts running LLM streams, foreground tools, retry
- *    backoffs, and non-overflow compactions so the user's instruction is read right away.
+function escalatePendingGraceSteers(session, state, originalPrompt, shouldAbort) {
+  clearGraceTimer(state);
+  if (state.disposed || state.preempting || state.pendingGraceSteers.length === 0) {
+    return;
+  }
+  if (session.isCompacting === true && state.activeCompactionReason === "overflow") {
+    return;
+  }
+  const pending = state.pendingGraceSteers.splice(0);
+  state.deferredUserPrompts.push(...pending);
+  // Clear Pi's steering queue before aborting so the interrupted run cannot also consume them.
+  session.agent?.clearSteeringQueue?.();
+  state.skipThresholdCompaction = true;
+  state.preempting = true;
+  if (shouldAbort) {
+    abortActiveWorkForUser(session, state);
+  }
+  void startPreemptedUserDrain(session, state, originalPrompt);
+}
+
+function armUserSteerGraceTimer(session, state, originalPrompt, graceMs) {
+  if (state.graceTimer !== undefined || state.disposed) {
+    return;
+  }
+  state.graceTimer = setTimeout(() => {
+    state.graceTimer = undefined;
+    const stillBusy =
+      session.isStreaming === true ||
+      session.isCompacting === true ||
+      session.isRetrying === true;
+    escalatePendingGraceSteers(session, state, originalPrompt, stillBusy);
+  }, graceMs);
+  state.graceTimer.unref?.();
+}
+
+function armCompactionGraceTimer(mode, session, state, graceMs) {
+  if (state.compactionGraceTimer !== undefined || state.disposed) {
+    return;
+  }
+  state.compactionGraceTimer = setTimeout(() => {
+    state.compactionGraceTimer = undefined;
+    if (
+      state.disposed ||
+      state.preempting ||
+      session.isCompacting !== true ||
+      state.activeCompactionReason === "overflow"
+    ) {
+      return;
+    }
+    const queued = Array.isArray(mode.compactionQueuedMessages)
+      ? mode.compactionQueuedMessages
+      : [];
+    const steerEntries = queued.filter((item) => item.mode === "steer");
+    if (steerEntries.length === 0) {
+      return;
+    }
+    mode.compactionQueuedMessages = queued.filter((item) => item.mode !== "steer");
+    state.pendingCompactionUserCount = Math.max(
+      0,
+      state.pendingCompactionUserCount - steerEntries.length,
+    );
+    mode.updatePendingMessagesDisplay?.();
+    const originalPrompt = session[ORIGINAL_SESSION_PROMPT_SYMBOL];
+    if (typeof originalPrompt !== "function") {
+      return;
+    }
+    for (const entry of steerEntries) {
+      state.deferredUserPrompts.push({
+        text: entry.text,
+        options: { source: "interactive" },
+      });
+      addTemporarySteeringText(session, entry.text);
+    }
+    state.skipThresholdCompaction = true;
+    state.preempting = true;
+    abortActiveWorkForUser(session, state);
+    void startPreemptedUserDrain(session, state, originalPrompt);
+  }, graceMs);
+  state.compactionGraceTimer.unref?.();
+}
+
+/** Keep user instructions strictly ahead of automated extension wakeups while letting fast active
+ *  turns finish gracefully:
+ *  - Interactive steer/submit first enters Pi's normal steering queue and starts a bounded grace
+ *    window (`PI_USER_STEER_GRACE_MS`, default 5s). If the active turn or compaction finishes in
+ *    time, the user's instruction is read cleanly with zero `Operation aborted`.
+ *  - Only when the active work still has not consumed the user's steering message after the grace
+ *    window does Pi abort the slow/stuck work (`Operation aborted`) and run the user's prompt.
  *  - Automated extension prompts (`source: "extension"`, such as tmux/loop/goal follow-ups) never
  *    cut in front of pending user instructions and replay once the user's turn settles. */
-export function installUserPromptPriority(AgentSession, InteractiveMode) {
+export function installUserPromptPriority(AgentSession, InteractiveMode, options) {
   const sessionPrototype = AgentSession?.prototype;
   if (sessionPrototype === undefined) {
     return "not-needed";
   }
+  const graceMs = resolveUserSteerGraceMs(options?.graceMs);
   const modePrototype = InteractiveMode?.prototype;
   if (
     sessionPrototype[USER_PROMPT_PRIORITY_PATCH_MARKER] === true &&
@@ -892,6 +1053,25 @@ export function installUserPromptPriority(AgentSession, InteractiveMode) {
     Object.defineProperty(sessionPrototype, ORIGINAL_SESSION_PROMPT_SYMBOL, {
       value: originalPrompt,
     });
+
+    const emitDescriptor = Object.getOwnPropertyDescriptor(sessionPrototype, "_emit");
+    if (emitDescriptor && typeof emitDescriptor.value === "function") {
+      const originalEmit = emitDescriptor.value;
+      Object.defineProperty(sessionPrototype, "_emit", {
+        ...emitDescriptor,
+        value(event) {
+          const state = USER_PRIORITY_STATE.get(this);
+          if (state !== undefined && state.pendingGraceSteers.length > 0) {
+            if (event?.type === "message_start" && event.message?.role === "user") {
+              markDeliveredGraceSteer(state, extractUserMessageText(event.message.content));
+            } else if (event?.type === "queue_update" && Array.isArray(event.steering)) {
+              reconcileGraceSteersWithQueue(state, event.steering);
+            }
+          }
+          return originalEmit.call(this, event);
+        },
+      });
+    }
 
     const autoCompactDescriptor = Object.getOwnPropertyDescriptor(
       sessionPrototype,
@@ -968,6 +1148,16 @@ export function installUserPromptPriority(AgentSession, InteractiveMode) {
           const state = getUserPriorityState(this);
           state.pendingUserFollowUpCount = 0;
           const result = await originalEmitSettled.apply(this, args);
+          if (
+            !state.disposed &&
+            !state.preempting &&
+            state.pendingGraceSteers.length > 0 &&
+            !this.isStreaming &&
+            !this.isCompacting
+          ) {
+            escalatePendingGraceSteers(this, state, originalPrompt, false);
+            return result;
+          }
           if (!hasUserPriority(this, state) && !this.isStreaming && !this.isCompacting) {
             scheduleDeferredExtensionFlush(this, state, originalPrompt);
           }
@@ -983,7 +1173,10 @@ export function installUserPromptPriority(AgentSession, InteractiveMode) {
         ...clearQueueDescriptor,
         value(...args) {
           const state = getUserPriorityState(this);
+          clearGraceTimer(state);
+          clearCompactionGraceTimer(state);
           const result = originalClearQueue.apply(this, args);
+          state.pendingGraceSteers = [];
           state.deferredUserPrompts = [];
           state.pendingUserFollowUpCount = 0;
           state.pendingCompactionUserCount = 0;
@@ -1000,7 +1193,10 @@ export function installUserPromptPriority(AgentSession, InteractiveMode) {
         value(...args) {
           const state = getUserPriorityState(this);
           state.disposed = true;
+          clearGraceTimer(state);
+          clearCompactionGraceTimer(state);
           state.preempting = false;
+          state.pendingGraceSteers = [];
           state.deferredUserPrompts = [];
           state.deferredExtensions = [];
           state.pendingUserFollowUpCount = 0;
@@ -1061,24 +1257,66 @@ export function installUserPromptPriority(AgentSession, InteractiveMode) {
           return originalPrompt.call(this, text, options);
         }
         if (isBusy) {
-          state.deferredUserPrompts.push({ text, options });
-          addTemporarySteeringText(this, text);
-          if (this.isCompacting === true && state.activeCompactionReason === "overflow") {
-            if (!state.preempting) {
+          if (state.preempting) {
+            state.deferredUserPrompts.push({ text, options });
+            addTemporarySteeringText(this, text);
+            return undefined;
+          }
+          if (this.isCompacting === true) {
+            state.deferredUserPrompts.push({ text, options });
+            addTemporarySteeringText(this, text);
+            if (state.activeCompactionReason === "overflow") {
               state.preempting = true;
               void startPreemptedUserDrain(this, state, originalPrompt);
+              return undefined;
+            }
+            if (state.graceTimer === undefined) {
+              state.graceTimer = setTimeout(() => {
+                state.graceTimer = undefined;
+                if (state.disposed || state.preempting || state.deferredUserPrompts.length === 0) {
+                  return;
+                }
+                state.skipThresholdCompaction = true;
+                state.preempting = true;
+                if (this.isCompacting === true) {
+                  abortActiveWorkForUser(this, state);
+                }
+                void startPreemptedUserDrain(this, state, originalPrompt);
+              }, graceMs);
+              state.graceTimer.unref?.();
             }
             return undefined;
           }
-          state.skipThresholdCompaction = true;
-          if (!state.preempting) {
-            state.preempting = true;
-            abortActiveWorkForUser(this, state);
-            void startPreemptedUserDrain(this, state, originalPrompt);
-          } else {
-            abortActiveWorkForUser(this, state);
+          // Cancel a pure retry sleep immediately (no active work to preserve), then enqueue
+          // through Pi's native steering queue with a bounded grace timer before escalating.
+          if (this.isRetrying === true) {
+            this.abortRetry?.();
           }
-          return undefined;
+          const beforeSteeringLength = Array.isArray(this._steeringMessages)
+            ? this._steeringMessages.length
+            : 0;
+          const steerOptions = { ...(options ?? {}), streamingBehavior: "steer" };
+          const result = await originalPrompt.call(this, text, steerOptions);
+          const queuedText =
+            Array.isArray(this._steeringMessages) &&
+            this._steeringMessages.length > beforeSteeringLength
+              ? this._steeringMessages[beforeSteeringLength]
+              : text;
+          const stillQueued =
+            !Array.isArray(this._steeringMessages) || this._steeringMessages.includes(queuedText);
+          if (
+            stillQueued &&
+            (this.isStreaming === true || this.isCompacting === true || this.isRetrying === true)
+          ) {
+            state.pendingGraceSteers.push({
+              alreadyExpanded: true,
+              options,
+              queuedText,
+              text,
+            });
+            armUserSteerGraceTimer(this, state, originalPrompt, graceMs);
+          }
+          return result;
         }
         state.userRunDepth += 1;
         try {
@@ -1107,23 +1345,19 @@ export function installUserPromptPriority(AgentSession, InteractiveMode) {
         value(text, mode) {
           const session = this.session;
           const state = session ? getUserPriorityState(session) : undefined;
+          if (state !== undefined) {
+            state.pendingCompactionUserCount += 1;
+          }
+          const result = originalQueueCompactionMessage.call(this, text, mode);
           if (
             mode === "steer" &&
             session !== undefined &&
             state !== undefined &&
             state.activeCompactionReason !== "overflow"
           ) {
-            this.editor?.addToHistory?.(text);
-            this.editor?.setText?.("");
-            void session.prompt(text, { streamingBehavior: "steer" });
-            this.updatePendingMessagesDisplay?.();
-            this.ui?.requestRender?.();
-            return undefined;
+            armCompactionGraceTimer(this, session, state, graceMs);
           }
-          if (state !== undefined) {
-            state.pendingCompactionUserCount += 1;
-          }
-          return originalQueueCompactionMessage.call(this, text, mode);
+          return result;
         },
       });
     }
@@ -1134,6 +1368,9 @@ export function installUserPromptPriority(AgentSession, InteractiveMode) {
         async value(...args) {
           const session = this.session;
           const state = session ? getUserPriorityState(session) : undefined;
+          if (state !== undefined) {
+            clearCompactionGraceTimer(state);
+          }
           try {
             return await originalFlushCompactionQueue.apply(this, args);
           } finally {
