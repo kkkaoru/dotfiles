@@ -303,3 +303,86 @@ One trap found while verifying: `scripts/check.sh` builds **debug**, while
 after a passing gate therefore served the previous release binary — the oversized-cap probe reached
 the old code and the server spent the next seconds decoding towards 100 M tokens before it was
 restarted. Build release before reloading, or the gate's green says nothing about what is serving.
+
+## 8. Pass three: fused Metal kernels on the MLX path
+
+Three hot-path changes, each replacing a chain of MLX elementwise kernels with one GPU kernel:
+
+- **RoPE via `MLXFast.RoPE`.** `attention` used to split, negate, concatenate, multiply twice, add
+  and cast for each of q and k, plus slice the cos/sin tables: about ten kernels per layer per
+  decode step. The fused Metal kernel computes cos and sin in float32 per lane from the layer's
+  theta and one starting offset, so each q/k rotation is one kernel launch.
+- **Compiled SwiGLU.** `compile(shapeless: true)` fuses `silu(gate) * up` into one kernel per layer,
+  replacing the separate sigmoid, multiply and gate multiply (the split stays outside because
+  shapeless compilation cannot infer its shapes).
+- **GPU masks and causal SDPA.** Full-attention layers pass `.causal` to
+  `MLXFast.scaledDotProductAttention` instead of materialising a mask, and a sliding pass no longer
+  than the window does the same. Only a pass past the window builds an explicit mask, and it is
+  built on the GPU from two integer ramps (`which` on `key .<= query .&& key .> query - window`),
+  removing the host float matrix and its upload.
+
+Measured with the same model, prompt and GPU backend, alternating old and new binaries for four
+rounds each:
+
+| metric | before | after | change |
+|---|---|---|---|
+| prefill, 22 tokens, eval | 8.26 ms median (7.82–8.62) | 7.36 ms (7.05–7.84) | −10.9% |
+| prefill, 500 tokens, eval | 37.67 ms (37.54–37.71) | 33.98 ms (32.18–34.07) | −9.8% |
+| decode step, eval | 2.65 ms (2.62–2.67) | 2.525 ms (2.47–2.56) | −4.7% |
+| decode step, graph build | 0.33–0.35 ms | 0.19–0.22 ms | −40% |
+
+Greedy output is byte-identical to the previous build on all five `scripts/check-parity.py` prompts,
+and that script still matches `mlx_lm` on four of five (the `mixed` prompt keeps the same
+`memory`/`Memory` near-tie). Against the original pre-SIMD Core ML default path the totals are now:
+load 12.326 s → 0.11 s (~112×), 500-token prefill 7690 ms → 34.0 ms (~226×), decode step
+18.03 ms → 2.53 ms (~7.1×). At 2.53 ms a step streams 479 MB at ~189 GB/s, so decode remains
+bandwidth-bound and further gains need fewer bytes per token, not fewer kernels.
+
+## 9. Pass four: fused residual norm, and the Core ML path on SIMD and Metal
+
+The MLX path's remaining elementwise kernels were two per block: `residual + h` followed by the
+RMSNorm after it, and the same pair after the MLP. `FusedAddNorm.swift` adds a Metal kernel that
+reads both operands once, writes the residual sum and the normalized row from one reduction, and
+so removes two launches and one read of the hidden row per fusion (two fusions per block, plus the
+final norm folded into the last block's fusion).
+
+The Core ML path was slower than MLX on every axis that was not the point of it (prefill), so it
+was brought up on the same primitives:
+
+- **Head on MLX/Metal.** The final norm and `lm_head` ran as an fp16 Core ML program: 330 MB of
+  constant weights and a 2.3 ms projection per step. The 4-bit checkpoint head is 93 MB and
+  measured 0.7 ms on Metal, so the decoder now keeps the last block's hidden state, runs
+  `MLXFast.rmsNorm` plus the quantized `lm_head` on MLX, and takes the argmax there — no
+  `[Float]` of 107,520 logits ever reaches the host.
+- **RoPE tables with Accelerate and SIMD.** `ropeTable` used to slice an MLX table and copy it
+  back as fp16 through the GPU: two evaluations per layer, 11 ms per 128-token chunk for 16 layers
+  that only have two frequency flavours. The tables are now computed on the CPU with
+  `vvsincosf` over the layer's frequencies (`Vector.scale`) and written to fp16 with `SIMD16`
+  stores (`Vector.mirror`).
+- **One weight blob per layer.** The decode and chunk loaders carried the same fp16 tensors and
+  each dequantized them, holding ~380 MB of transient buffers and spending 17 s in the load. A
+  shared `DecoderLoader.WeightCache` builds each layer's entries once; load fell to ~2 s.
+- **SIMD fills, copies and conversions** on the host buffers (`Vector.fill`, `Vector.copy`,
+  `Vector.float16`, `Vector.floats`), and unaligned word loads when reading the tokenizer blob.
+- The `PLAMO_COREML_UNITS` override is gone: `.all`, `.cpuAndGPU` and `.cpuAndNeuralEngine`
+  measured the same decode step (18.9 / 18.9 / 19.0 ms), so the knob only invited a slower pick.
+
+Measured with the same model and prompt. The MLX column alternates the binary that was serving
+(the pass-two release) with the pass-four build, four rounds each, so it includes pass three's
+gains. The Core ML column compares the pass-three build's recorded runs (same prompt, same
+machine) against the pass-four build.
+
+| metric | before | after | change |
+|---|---|---|---|
+| **MLX**, prefill 22 tokens, eval | 7.50 ms median (7.39–7.64) | 7.72 ms (7.19–8.08) | noise |
+| **MLX**, prefill 500 tokens, eval | 37.02 ms (36.58–38.95) | 33.66 ms (33.34–33.92) | −9.1% |
+| **MLX**, decode step, eval | 2.665 ms (2.61–2.74) | 2.55 ms (2.46–2.63) | −4.3% |
+| **Core ML**, load | 18.4 s (tokenizer+weights 17.1) | 2.00 s median (1.95–3.08) | ~9× faster |
+| **Core ML**, prefill 22 tokens | 70.75 ms median (60.4–88.3) | 70.89 ms (51.4–82.3) | noise |
+| **Core ML**, prefill 500 tokens | 236.0 ms median (190–275) | 193.7 ms (150–216) | −18% |
+| **Core ML**, decode step | 18.80 ms median (18.26–19.01) | 16.85 ms (16.76–17.04) | −10.4% |
+
+Greedy output is identical between the two backends and to the previous build on the benchmark
+prompt (`Hello, world. It's a nice day today, isn't it?`). Core ML decode is still 6.6× slower
+than MLX (16.85 ms against 2.55 ms) and its prefill is 5.8× slower (194 ms against 33.7 ms),
+which is why the service keeps `--backend gpu`.
