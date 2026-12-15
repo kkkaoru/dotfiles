@@ -42,9 +42,7 @@ extension MLMultiArray {
         let array = try MLMultiArray(
             shape: shape.map { NSNumber(value: $0) }, dataType: .float16)
         let pointer = array.dataPointer.bindMemory(to: Float16.self, capacity: values.count)
-        for (index, value) in values.enumerated() {
-            pointer[index] = Float16(value)
-        }
+        values.withUnsafeBufferPointer { Vector.float16(pointer, from: $0) }
         return array
     }
 
@@ -52,6 +50,8 @@ extension MLMultiArray {
     public func floats() -> [Float] {
         let count = shape.map { $0.intValue }.reduce(1, *)
         let pointer = dataPointer.bindMemory(to: Float16.self, capacity: count)
-        return (0..<count).map { Float(pointer[$0]) }
+        var values = [Float](repeating: 0, count: count)
+        values.withUnsafeMutableBufferPointer { Vector.floats(pointer, into: $0) }
+        return values
     }
 }

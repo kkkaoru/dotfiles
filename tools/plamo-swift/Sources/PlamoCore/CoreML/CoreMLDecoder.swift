@@ -1,14 +1,14 @@
+import Accelerate
 import CoreML
 import Foundation
 import MLX
 
-/// plamo3's whole decoder as chained Core ML blocks, driven from Swift with no Python anywhere.
+/// plamo3's decoder as chained Core ML layer blocks with the head on MLX/Metal.
 ///
-/// The 89-op layer model is compiled once and serves every layer: its weights are model inputs, so
-/// Swift binds each layer's tensors and carries the trimmed caches from block to block. That keeps
-/// the plan small enough to run (a 1400-op plan tripped a composition-dependent BNNS fault) while
-/// still executing every operation of the decoder inside Core ML — the two ends included, since
-/// the embedding is a row copy and the final norm plus lm_head is a second small model.
+/// Each layer is a Core ML program with its weights baked in as constants, and Swift carries the
+/// trimmed caches from block to block. The embedding is a row copy and the RoPE tables are built
+/// here with SIMD. The final norm and lm_head run on MLX/Metal: the 4-bit head is 93 MB there
+/// against 330 MB as an fp16 Core ML constant, and its projection measured 0.7 ms against 2.3 ms.
 public struct CoreMLDecoder {
     /// Which representation the decoder compiles. Resident weights are the default; input weights
     /// remain available for A/B checks and for a future fallback if a Core ML toolchain rejects
@@ -31,13 +31,13 @@ public struct CoreMLDecoder {
     /// One runtime per layer. Weight-input mode shares two compiled graphs; resident mode gives
     /// each layer its own compiled graph because its weights are baked into that graph.
     private let layers: [ProgramRuntime]
-    private let head: ProgramRuntime
     /// Weight-input mode binds one dictionary per layer. Resident mode leaves these empty.
     private let layerWeights: [[String: MLMultiArray]]
-    /// Weight-input mode binds the final norm and lm_head. Resident mode leaves this empty.
-    private let headWeights: [String: MLMultiArray]
     internal let embedding: MLMultiArray
-    private let rotary: [Rotary]
+    /// `base ** (-2i / headDim)` per layer, read once so the CPU RoPE table matches MLX.
+    private let inverseFrequencies: [[Float]]
+    private let headNorm: MLXArray
+    private let headLmHead: Quant
     /// Cache capacity per layer: the sliding window on sliding layers, the context on full ones.
     public let cacheLengths: [Int]
     private let uniqueCacheLengths: [Int]
@@ -123,7 +123,8 @@ public struct CoreMLDecoder {
         // run on CPU and GPU instead, which agree with each other and with the per-token graphs.
         // Decode keeps `computeUnits`, because those graphs are correct on the ANE.
         let chunkLoader = DecoderLoader(
-            config: config, arrays: arrays, compiler: compiler, computeUnits: .cpuAndGPU)
+            config: config, arrays: arrays, compiler: compiler, computeUnits: .cpuAndGPU,
+            cache: loader.cache)
         let sets = try Self.programSets(
             weightStorage: weightStorage, loader: loader, chunkLoader: chunkLoader,
             lengths: lengths, chunkSteps: chunkSteps)
@@ -139,14 +140,13 @@ public struct CoreMLDecoder {
         self.chunkWeights = chunkPrograms.layerWeights
         self.layers = programs.layers
         self.layerWeights = programs.layerWeights
-        self.head = programs.head
-        self.headWeights = programs.headWeights
         self.embedding = try Self.tensor(
             "model.embed_tokens.weight", shape: [config.vocabSize, config.hiddenSize],
             arrays: arrays)
-        self.rotary = try (0..<config.numHiddenLayers).map { index in
-            Rotary(try Self.ropeParameters(config: config, index: index), headDim: config.headDim)
-        }
+        self.inverseFrequencies = try Self.inverseFrequencies(config: config)
+        let head = try Self.headWeights(arrays: arrays)
+        self.headNorm = head.norm
+        self.headLmHead = head.lmHead
         self.negOne = try MLMultiArray.fp16([-1], shape: [1])
         self.scale = try MLMultiArray.fp16([1 / Float(config.headDim).squareRoot()], shape: [1])
         let caches = try Self.emptyCaches(slots: slots, config: config)
@@ -165,13 +165,12 @@ public struct CoreMLDecoder {
         keys = emptyKeys
         values = emptyValues
         let groupSize = max(config.numAttentionHeads / max(config.numKeyValueHeads, 1), 1)
+        let dead = Float16(Constant.maskedScore).bitPattern
         for (length, mask) in masks {
             let rows = length + chunkSteps - 1
             let pointer = mask.dataPointer.bindMemory(
-                to: Float16.self, capacity: groupSize * rows)
-            for index in 0..<(groupSize * rows) {
-                pointer[index] = Float16(Constant.maskedScore)
-            }
+                to: UInt16.self, capacity: groupSize * rows)
+            Vector.fill(pointer, count: groupSize * rows, with: dead)
             maskValid[length] = 0
         }
         seen = 0
@@ -195,10 +194,10 @@ public struct CoreMLDecoder {
             let previous = maskValid[length] ?? 0
             if valid > previous, let mask = masks[length] {
                 let pointer = mask.dataPointer.bindMemory(
-                    to: Float16.self, capacity: groupSize * rows)
+                    to: UInt16.self, capacity: groupSize * rows)
                 for group in 0..<groupSize {
-                    let base = group * rows
-                    for index in (rows - valid)..<(rows - previous) { pointer[base + index] = 0 }
+                    let base = group * rows + rows - valid
+                    Vector.fill(pointer.advanced(by: base), count: valid - previous, with: 0)
                 }
                 maskValid[length] = valid
             }
@@ -330,47 +329,41 @@ public struct CoreMLDecoder {
         return try lastRow(hidden, steps: steps)
     }
 
-    /// The RoPE tables for `positions`, shaped as the graph's `[1, steps, headDim]` inputs, with
-    /// the padding rows in front repeating the first position.
-    private func ropeTable(
-        layer index: Int, positions: [Int], pad: Int
-    ) throws -> (MLMultiArray, MLMultiArray) {
-        let (cos, sin) = try rotary[index].cosSin(positions: positions)
-        let steps = positions.count + pad
-        return (
-            try Self.paddedTable(cos, pad: pad, steps: steps, headDim: config.headDim),
-            try Self.paddedTable(sin, pad: pad, steps: steps, headDim: config.headDim)
-        )
-    }
-
-    /// The final norm and lm_head, which turn the last block's hidden state into logits.
-    private func headLogits(_ hidden: MLMultiArray) throws -> [Float] {
-        var inputs = headWeights
-        inputs["h"] = hidden
-        let output = try head.predict(inputs)
-        guard let logits = output["logits"] else {
-            throw PlamoError.missingModelFile("logits")
-        }
-        return logits.floats()
-    }
-
-    /// The greedy token straight from the fp16 head output. Converting the whole vocabulary to
-    /// `[Float]` first costs more than the head itself on the real checkpoint.
-    private func headArgmax(_ hidden: MLMultiArray) throws -> Int {
-        var inputs = headWeights
-        inputs["h"] = hidden
-        let output = try head.predict(inputs)
-        guard let logits = output["logits"],
-            let best = MLMultiArrayArgmax.argmax(in: logits)
-        else {
-            throw PlamoError.missingModelFile("logits")
-        }
-        return best
-    }
-
 }
 
 extension CoreMLDecoder {
+    /// `base ** (-2i / headDim)` per layer, built once so the CPU RoPE tables match MLX.
+    private static func inverseFrequencies(config: PlamoConfig) throws -> [[Float]] {
+        try (0..<config.numHiddenLayers).map { index in
+            let parameters = try ropeParameters(config: config, index: index)
+            let half = max(config.headDim / 2, 1)
+            let step = 2 / Float(max(config.headDim, 2))
+            return (0..<half).map { lane in
+                1 / powf(parameters.ropeTheta, Float(lane) * step)
+            }
+        }
+    }
+
+    /// The final norm weight and the 4-bit lm_head on MLX, which turn the last block's hidden
+    /// state into logits.
+    private static func headWeights(
+        arrays: [String: MLXArray]
+    ) throws -> (norm: MLXArray, lmHead: Quant) {
+        guard let normWeight = arrays["model.norm.weight"] else {
+            throw PlamoError.missingModelFile("model.norm.weight")
+        }
+        let lmHead: Quant
+        if arrays["lm_head.scales"] != nil {
+            lmHead = try Quant(arrays: arrays, prefix: "lm_head")
+        } else {
+            guard let weight = arrays["lm_head.weight"] else {
+                throw PlamoError.missingModelFile("lm_head.weight")
+            }
+            lmHead = Quant(dense: weight.asType(.float16))
+        }
+        return ((normWeight + 1).asType(.float16), lmHead)
+    }
+
     /// Greedy decode, matching `PlamoModel.generate`: stop ids are not included in the result.
     public mutating func generate(
         prompt: [Int32], maxTokens: Int, stopIDs: Set<Int32>
@@ -395,6 +388,69 @@ extension CoreMLDecoder {
             if produced.count < maxTokens { next = try nextToken(after: next) }
         }
         return produced
+    }
+
+    /// The RoPE tables for `positions`, shaped as the graph's `[1, steps, headDim]` inputs, with
+    /// the padding rows in front repeating the first position.
+    ///
+    /// Built here with SIMD instead of slicing an MLX table: the MLX path materialised two fp16
+    /// arrays per layer through the GPU and copied them back, which cost 11 ms per 128-token
+    /// chunk for 16 layers that share two flavours.
+    private func ropeTable(
+        layer index: Int, positions: [Int], pad: Int
+    ) throws -> (MLMultiArray, MLMultiArray) {
+        let steps = positions.count + pad
+        let headDim = config.headDim
+        let half = max(headDim / 2, 1)
+        let shape = [1, steps, headDim].map { NSNumber(value: $0) }
+        let cos = try MLMultiArray(shape: shape, dataType: .float16)
+        let sin = try MLMultiArray(shape: shape, dataType: .float16)
+        let cosOut = cos.dataPointer.bindMemory(to: UInt16.self, capacity: steps * headDim)
+        let sinOut = sin.dataPointer.bindMemory(to: UInt16.self, capacity: steps * headDim)
+        let angles = UnsafeMutablePointer<Float>.allocate(capacity: half)
+        let cosine = UnsafeMutablePointer<Float>.allocate(capacity: half)
+        let sine = UnsafeMutablePointer<Float>.allocate(capacity: half)
+        defer {
+            angles.deallocate()
+            cosine.deallocate()
+            sine.deallocate()
+        }
+        var count = Int32(half)
+        let frequencies = inverseFrequencies[index]
+        frequencies.withUnsafeBufferPointer { frequency in
+            guard let base = frequency.baseAddress else { return }
+            for row in 0..<steps {
+                let position = Float(positions[row < pad ? 0 : row - pad])
+                Vector.scale(angles, base, count: half, by: position)
+                vvsincosf(sine, cosine, angles, &count)
+                let offset = row * headDim
+                Vector.mirror(cosOut.advanced(by: offset), from: cosine, count: half)
+                Vector.mirror(sinOut.advanced(by: offset), from: sine, count: half)
+            }
+        }
+        return (cos, sin)
+    }
+
+    /// The final norm and lm_head on the Metal path, which turn the last block's hidden state into
+    /// logits.
+    private func headLogitsArray(_ hidden: MLMultiArray) throws -> MLXArray {
+        let count = config.hiddenSize
+        let row = MLXArray(
+            Data(bytes: hidden.dataPointer, count: count * MemoryLayout<UInt16>.size),
+            [1, 1, count], dtype: .float16)
+        let normed = MLXFast.rmsNorm(row, weight: headNorm, eps: config.rmsNormEps)
+        return headLmHead.matmul(normed)
+    }
+
+    /// The final norm and lm_head, which turn the last block's hidden state into logits.
+    private func headLogits(_ hidden: MLMultiArray) throws -> [Float] {
+        try headLogitsArray(hidden).asArray(Float.self)
+    }
+
+    /// The greedy token straight from the head's logits, never materialising them on the host.
+    private func headArgmax(_ hidden: MLMultiArray) throws -> Int {
+        let logits = try headLogitsArray(hidden)
+        return Int(logits.argMax(axis: -1).item(Int32.self))
     }
 
     /// One forward pass for `debug`: the last token's per-layer states and final logits.
@@ -423,8 +479,7 @@ extension CoreMLDecoder {
         let row = try MLMultiArray(
             shape: [1, 1, hidden].map { NSNumber(value: $0) }, dataType: .float16)
         let destination = row.dataPointer.bindMemory(to: UInt16.self, capacity: hidden)
-        destination.update(
-            from: source.advanced(by: token * hidden), count: hidden)
+        Vector.copy(destination, source.advanced(by: token * hidden), count: hidden)
         return row
     }
 }

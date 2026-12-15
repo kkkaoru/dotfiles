@@ -6,31 +6,57 @@ import MLX
 internal struct DecoderPrograms {
     internal let layers: [ProgramRuntime]
     internal let layerWeights: [[String: MLMultiArray]]
-    internal let head: ProgramRuntime
-    internal let headWeights: [String: MLMultiArray]
 }
 
 /// Builds a decoder's programs in the selected weight representation.
 internal struct DecoderLoader {
+    /// The fp16 weight blobs already built for a layer. The decode and chunk graphs carry the same
+    /// tensors and differ only in their activation shapes, so sharing them halves the dequantize
+    /// work and the 380 MB of transient buffers a load holds.
+    internal final class WeightCache {
+        internal var entries: [Int: [MILBlob.Entry]] = [:]
+
+        internal func entries(
+            index: Int, build: () throws -> [MILBlob.Entry]
+        ) throws -> [MILBlob.Entry] {
+            if let cached = entries[index] { return cached }
+            let built = try build()
+            entries[index] = built
+            return built
+        }
+    }
+
     internal let config: PlamoConfig
     internal let arrays: [String: MLXArray]
     internal let compiler: ProgramCompiler
     internal let computeUnits: MLComputeUnits
+    internal let cache: WeightCache
+
+    internal init(
+        config: PlamoConfig, arrays: [String: MLXArray], compiler: ProgramCompiler,
+        computeUnits: MLComputeUnits, cache: WeightCache = WeightCache()
+    ) {
+        self.config = config
+        self.arrays = arrays
+        self.compiler = compiler
+        self.computeUnits = computeUnits
+        self.cache = cache
+    }
 
     /// One compiled artifact per layer, with that layer's weights baked in as constants.
-    internal func resident(lengths: [Int], slots: [Int], steps: Int = 1) throws -> DecoderPrograms {
+    internal func resident(
+        lengths: [Int], slots: [Int], steps: Int = 1
+    ) throws -> DecoderPrograms {
         let layers = try (0..<config.numHiddenLayers).map { index in
             try residentLayer(
                 index: index, cacheLength: lengths[index], slots: slots[index], steps: steps)
         }
         return DecoderPrograms(
             layers: layers,
-            layerWeights: Array(repeating: [:], count: config.numHiddenLayers),
-            head: try residentHead(),
-            headWeights: [:])
+            layerWeights: Array(repeating: [:], count: config.numHiddenLayers))
     }
 
-    /// Two shared layer artifacts and one head artifact, with every weight bound per prediction.
+    /// Two shared layer artifacts, with every weight bound per prediction.
     internal func inputs(
         lengths: [Int], slidingLength: Int, slidingSlots: Int, fullLength: Int, fullSlots: Int,
         steps: Int = 1
@@ -59,18 +85,7 @@ internal struct DecoderLoader {
             try CoreMLDecoder.bindLayer(
                 config: config, index: index, cacheLength: lengths[index], arrays: arrays)
         }
-        let head = try ProgramRuntime(
-            url: compiler.compile(
-                CoreMLDecoder.headProgram(config: config).render(), name: "decoder-head"),
-            computeUnits: computeUnits)
-        let headWeights = [
-            "w_final_norm": try CoreMLDecoder.tensor(
-                "model.norm.weight", shape: [config.hiddenSize], arrays: arrays, offset: 1),
-            "w_lm_head": try CoreMLDecoder.tensor(
-                "lm_head.weight", shape: [config.vocabSize, config.hiddenSize], arrays: arrays),
-        ]
-        return DecoderPrograms(
-            layers: layers, layerWeights: layerWeights, head: head, headWeights: headWeights)
+        return DecoderPrograms(layers: layers, layerWeights: layerWeights)
     }
 
     private func residentLayer(
@@ -79,11 +94,14 @@ internal struct DecoderLoader {
         let graph = DecoderLayerGraph(
             config: config, weights: .init(prefix: "model", layer: index),
             cacheLength: cacheLength, slots: slots, steps: steps)
-        var entries: [MILBlob.Entry] = []
-        for weight in graph.weightInputs {
-            let data = try CoreMLDecoder.tensorData(
-                weight.checkpoint, shape: weight.shape, arrays: arrays, offset: weight.offset)
-            entries.append(MILBlob.Entry(dataType: 1, data: data))
+        let entries = try cache.entries(index: index) {
+            var entries: [MILBlob.Entry] = []
+            for weight in graph.weightInputs {
+                let data = try CoreMLDecoder.tensorData(
+                    weight.checkpoint, shape: weight.shape, arrays: arrays, offset: weight.offset)
+                entries.append(MILBlob.Entry(dataType: 1, data: data))
+            }
+            return entries
         }
         let blob = MILBlob(entries: entries)
         var offsets: [String: UInt64] = [:]
@@ -94,25 +112,6 @@ internal struct DecoderLoader {
         let suffix = steps > 1 ? "-chunk\(steps)" : ""
         let url = try compiler.compile(
             text, name: "decoder-layer-resident-\(index)\(suffix)", weightBlob: blob.data)
-        return try ProgramRuntime(url: url, computeUnits: computeUnits)
-    }
-
-    private func residentHead() throws -> ProgramRuntime {
-        let finalNorm = try CoreMLDecoder.tensorData(
-            "model.norm.weight", shape: [config.hiddenSize], arrays: arrays, offset: 1)
-        let lmHead = try CoreMLDecoder.tensorData(
-            "lm_head.weight", shape: [config.vocabSize, config.hiddenSize], arrays: arrays)
-        let blob = MILBlob(entries: [
-            MILBlob.Entry(dataType: 1, data: finalNorm),
-            MILBlob.Entry(dataType: 1, data: lmHead),
-        ])
-        let offsets = [
-            "w_final_norm": blob.offsets[0],
-            "w_lm_head": blob.offsets[1],
-        ]
-        let program = CoreMLDecoder.headProgram(config: config, weightOffsets: offsets)
-        let url = try compiler.compile(
-            program.render(), name: "decoder-head-resident", weightBlob: blob.data)
         return try ProgramRuntime(url: url, computeUnits: computeUnits)
     }
 }

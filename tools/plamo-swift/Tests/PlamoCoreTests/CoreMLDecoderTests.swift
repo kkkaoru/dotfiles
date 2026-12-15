@@ -181,14 +181,6 @@ struct CoreMLDecoderTests {
         }
     }
 
-    @Test("a tensor whose bytes do not fill the declared shape is rejected")
-    func rejectsAMismatchedTensorSize() throws {
-        let value = MLXArray([Float](repeating: 0, count: 4))
-        #expect(throws: PlamoError.self) {
-            _ = try CoreMLDecoder.half(value, shape: [3, 3])
-        }
-    }
-
     @Test("a layer takes the table its sliding pattern selects, and a full layer the other")
     func ropeParametersPerLayer() throws {
         let config = try TinyModel.config()
@@ -197,14 +189,6 @@ struct CoreMLDecoderTests {
         let full = try CoreMLDecoder.ropeParameters(config: config, index: 1)
         #expect(sliding.ropeTheta == config.ropeParameters["sliding_attention"]?.ropeTheta)
         #expect(full.ropeTheta == config.ropeParameters["full_attention"]?.ropeTheta)
-    }
-
-    @Test("the head program flattens the layer output before the norm and the matmul")
-    func headProgramFlattens() throws {
-        let text = CoreMLDecoder.headProgram(config: try TinyModel.config()).render()
-        #expect(text.contains("h_flat"))
-        #expect(text.contains("reshape"))
-        #expect(text.contains("w_lm_head"))
     }
 
     @Test("a norm weight is bound with the offset the checkpoint stores implicitly")

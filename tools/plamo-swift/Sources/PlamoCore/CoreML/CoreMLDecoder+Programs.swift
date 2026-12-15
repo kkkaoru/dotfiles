@@ -62,9 +62,12 @@ extension CoreMLDecoder {
         var values = [MLMultiArray]()
         for length in slots {
             let shape = [1, config.numKeyValueHeads, length, config.headDim]
-            let zero = try MLMultiArray.fp16(
-                [Float](repeating: 0, count: length * config.numKeyValueHeads * config.headDim),
-                shape: shape)
+            let count = length * config.numKeyValueHeads * config.headDim
+            let zero = try MLMultiArray(
+                shape: shape.map { NSNumber(value: $0) }, dataType: .float16)
+            Vector.fill(
+                zero.dataPointer.bindMemory(to: UInt16.self, capacity: count), count: count,
+                with: 0)
             keys.append(zero)
             values.append(zero)
         }
@@ -80,11 +83,16 @@ extension CoreMLDecoder {
         let groupSize = max(config.numAttentionHeads / max(config.numKeyValueHeads, 1), 1)
         var masks = [Int: MLMultiArray]()
         var valid = [Int: Int]()
+        let dead = Float16(Constant.maskedScore).bitPattern
         for length in Set(lengths) {
             let rows = length + chunkSteps - 1
-            masks[length] = try MLMultiArray.fp16(
-                [Float](repeating: Constant.maskedScore, count: groupSize * rows),
-                shape: [1, groupSize, rows])
+            let count = groupSize * rows
+            let mask = try MLMultiArray(
+                shape: [1, groupSize, rows].map { NSNumber(value: $0) }, dataType: .float16)
+            Vector.fill(
+                mask.dataPointer.bindMemory(to: UInt16.self, capacity: count), count: count,
+                with: dead)
+            masks[length] = mask
             valid[length] = 0
         }
         return (masks, valid)
@@ -99,13 +107,14 @@ extension CoreMLDecoder {
             shape: [1, steps, hidden].map { NSNumber(value: $0) }, dataType: .float16)
         let destination = result.dataPointer.bindMemory(
             to: UInt16.self, capacity: steps * hidden)
-        for index in 0..<(pad * hidden) { destination[index] = 0 }
+        Vector.fill(destination, count: pad * hidden, with: 0)
         for (offset, token) in tokens.enumerated() {
             guard token >= 0, token < config.vocabSize else {
                 throw PlamoError.invalidConfig(field: "token")
             }
             let row = (pad + offset) * hidden
-            for index in 0..<hidden { destination[row + index] = source[token * hidden + index] }
+            Vector.copy(
+                destination.advanced(by: row), source.advanced(by: token * hidden), count: hidden)
         }
         return result
     }
@@ -118,7 +127,7 @@ extension CoreMLDecoder {
         let source = y.dataPointer.bindMemory(to: UInt16.self, capacity: steps * hidden)
         let destination = result.dataPointer.bindMemory(to: UInt16.self, capacity: hidden)
         let base = (steps - 1) * hidden
-        for index in 0..<hidden { destination[index] = source[base + index] }
+        Vector.copy(destination, source.advanced(by: base), count: hidden)
         return result
     }
 
@@ -138,7 +147,7 @@ extension CoreMLDecoder {
         let bits = array.dataPointer.bindMemory(
             to: UInt16.self, capacity: groupSize * steps * slots)
         let dead = Float16(Constant.maskedScore).bitPattern
-        for index in 0..<(groupSize * steps * slots) { bits[index] = dead }
+        Vector.fill(bits, count: groupSize * steps * slots, with: dead)
         for (step, query) in queries.enumerated() {
             // A row must sit inside the sequence, at or before the query, and inside the window —
             // and the window reaches `window` positions back from each query's own position, so a
@@ -147,28 +156,11 @@ extension CoreMLDecoder {
             let high = min(slots - 1, slots - 1 - end + query)
             guard high >= low else { continue }
             for group in 0..<groupSize {
-                let base = (group * steps + step) * slots
-                for row in low...high { bits[base + row] = 0 }
+                let base = (group * steps + step) * slots + low
+                Vector.fill(bits.advanced(by: base), count: high - low + 1, with: 0)
             }
         }
         return array
-    }
-
-    /// `[1, 1, count, headDim]` to `[1, steps, headDim]`, the pad rows repeating the first row.
-    internal static func paddedTable(
-        _ value: MLXArray, pad: Int, steps: Int, headDim: Int
-    ) throws -> MLMultiArray {
-        let count = steps - pad
-        let source = try half(value, shape: [1, 1, count, headDim])
-        let result = try MLMultiArray(
-            shape: [1, steps, headDim].map { NSNumber(value: $0) }, dataType: .float16)
-        let from = source.dataPointer.bindMemory(to: UInt16.self, capacity: count * headDim)
-        let to = result.dataPointer.bindMemory(to: UInt16.self, capacity: steps * headDim)
-        for row in 0..<steps {
-            let origin = row < pad ? 0 : (row - pad) * headDim
-            for column in 0..<headDim { to[row * headDim + column] = from[origin + column] }
-        }
-        return result
     }
 
     /// One checkpoint tensor as the graph declares it: dequantized, offset and in fp16.
@@ -212,25 +204,6 @@ extension CoreMLDecoder {
         return bytes
     }
 
-    /// An MLX tensor as an fp16 `MLMultiArray`, copied as raw bytes.
-    ///
-    /// Going through `asArray` and back took minutes for the whole checkpoint: it materializes a
-    /// Swift `[Float]` of every element. The bytes are already fp16, so they are copied directly.
-    internal static func half(_ value: MLXArray, shape: [Int]) throws -> MLMultiArray {
-        let half = value.asType(.float16)
-        let result = try MLMultiArray(
-            shape: shape.map { NSNumber(value: $0) }, dataType: .float16)
-        let bytes = half.asData(access: .copy).data
-        guard bytes.count == shape.reduce(1, *) * MemoryLayout<UInt16>.size else {
-            throw PlamoError.invalidConfig(field: "tensor shape")
-        }
-        bytes.withUnsafeBytes { source in
-            guard let address = source.baseAddress else { return }
-            result.dataPointer.copyMemory(from: address, byteCount: bytes.count)
-        }
-        return result
-    }
-
     /// The RoPE parameters a layer uses: sliding layers take the sliding table.
     internal static func ropeParameters(
         config: PlamoConfig, index: Int
@@ -240,46 +213,5 @@ extension CoreMLDecoder {
             let parameters = config.ropeParameters[sliding ? "sliding_attention" : "full_attention"]
         else { throw PlamoError.invalidConfig(field: "rope_parameters") }
         return parameters
-    }
-
-    /// The final RMSNorm and the lm_head matmul as one small program.
-    internal static func headProgram(
-        config: PlamoConfig, weightOffsets: [String: UInt64]? = nil
-    ) -> MILText {
-        var program = MILText()
-        let hidden = config.hiddenSize
-        let vocab = config.vocabSize
-        let h = MILText.Tensor("h", [1, 1, hidden])
-        let weight = MILText.Tensor("w_final_norm", [hidden])
-        let lmHead = MILText.Tensor("w_lm_head", [vocab, hidden])
-        program.addInput(h)
-        for tensor in [weight, lmHead] {
-            if let offset = weightOffsets?[tensor.name] {
-                program.constant(
-                    tensor, fileName: "@model_path/weights/weight.bin", offset: offset)
-            } else {
-                program.addInput(tensor)
-            }
-        }
-
-        // The decoder's last layer yields [1, 1, hidden]; the norm and lm_head work on one row.
-        let flat = MILText.Tensor("h_flat", [1, hidden])
-        program.reshape(h.name, into: flat, shape: [1, hidden])
-        let squares = MILText.Tensor("h_squares", [1, hidden])
-        program.multiply(flat.name, flat.name, into: squares)
-        let mean = MILText.Tensor("h_mean", [1, 1])
-        program.reduceMean(squares.name, into: mean, axes: [-1], keepDims: true)
-        let inverse = MILText.Tensor("h_inverse", [1, 1])
-        program.rsqrt(mean.name, into: inverse, epsilon: Double(config.rmsNormEps))
-        let scaled = MILText.Tensor("h_scaled", [1, hidden])
-        program.multiply(flat.name, inverse.name, into: scaled)
-        let shaped = MILText.Tensor("w_final_norm_shaped", [1, hidden])
-        program.reshape(weight.name, into: shaped, shape: [1, hidden])
-        let normed = MILText.Tensor("normed", [1, hidden])
-        program.multiply(scaled.name, shaped.name, into: normed)
-        let logits = MILText.Tensor("logits", [1, vocab])
-        program.matmul(normed.name, lmHead.name, into: logits, transposeY: true)
-        program.setOutputs([logits])
-        return program
     }
 }

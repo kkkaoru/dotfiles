@@ -21,17 +21,6 @@ struct DecoderBench {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    @Test("the head program renders the final norm and the lm_head matmul")
-    func headProgram() throws {
-        let config = try PlamoConfig.load(directory: Self.defaultDirectory)
-        let text = CoreMLDecoder.headProgram(config: config).render()
-        #expect(text.contains("name: \"w_final_norm\""))
-        #expect(text.contains("name: \"w_lm_head\""))
-        #expect(text.contains("type: \"rsqrt\""))
-        #expect(text.contains("type: \"matmul\""))
-        #expect(text.contains("outputs: \"logits\""))
-    }
-
     @Test("a layer takes the table its sliding pattern selects")
     func ropeParameters() throws {
         let config = try PlamoConfig.load(directory: Self.defaultDirectory)
