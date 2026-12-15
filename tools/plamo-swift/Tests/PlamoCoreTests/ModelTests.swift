@@ -102,3 +102,18 @@ private func tinyDirectory(_ name: String) throws -> URL {
     try Data(TinyModel.configJSON.utf8).write(to: directory.appendingPathComponent("config.json"))
     #expect(throws: PlamoError.self) { try PlamoModel.load(directory: directory) }
 }
+
+@Test func fusedAddNormMatchesSeparateAddAndNorm() throws {
+    let config = try TinyModel.config()
+    let hidden = config.hiddenSize
+    let residual = MLXArray((0..<(hidden * 3)).map { Float($0) / 7 - 1 }).reshaped([1, 3, hidden])
+    let output = MLXArray((0..<(hidden * 3)).map { Float(($0 * 5) % 11) / 11 - 0.5 }).reshaped([
+        1, 3, hidden,
+    ])
+    let weight = MLXArray([Float](repeating: 1.5, count: hidden))
+    let fused = fusedAddNorm(residual, output, weight, eps: config.rmsNormEps, hidden: hidden)
+    let sum = residual + output
+    let expected = MLXFast.rmsNorm(sum, weight: weight, eps: config.rmsNormEps)
+    #expect(allClose(fused.sum, sum, rtol: 1e-5, atol: 1e-5).item(Bool.self))
+    #expect(allClose(fused.normed, expected, rtol: 1e-5, atol: 1e-5).item(Bool.self))
+}

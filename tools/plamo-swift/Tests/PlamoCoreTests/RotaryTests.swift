@@ -44,3 +44,22 @@ private func parameters(theta: Float) throws -> PlamoRopeParameters {
     MLX.eval(slow.invFreq, fast.invFreq)
     #expect(slow.invFreq[1].item(Float.self) != fast.invFreq[1].item(Float.self))
 }
+
+@Test func theFusedRotationMatchesTheTableRotation() throws {
+    let rotary = Rotary(try parameters(theta: 10_000), headDim: 4)
+    let x = MLXArray(0..<8).reshaped([1, 1, 2, 4]).asType(.float32) / 8
+    let rotated = try rotary.rotate(x, positions: [2, 3])
+    let (cosValues, sinValues) = try rotary.cosSin(positions: [2, 3])
+    let parts = x.split(parts: 2, axis: -1)
+    let expected = x * cosValues + concatenated([-parts[1], parts[0]], axis: -1) * sinValues
+    #expect(allClose(rotated, expected, rtol: 1e-3, atol: 1e-3).item(Bool.self))
+}
+
+@Test func rejectsANonContiguousOrEmptyRotationRange() throws {
+    let rotary = Rotary(try parameters(theta: 10_000), headDim: 4)
+    let x = MLXArray(0..<8).reshaped([1, 1, 2, 4])
+    #expect(throws: PlamoError.self) { try rotary.rotate(x, positions: []) }
+    #expect(throws: PlamoError.self) { try rotary.rotate(x, positions: [-1]) }
+    #expect(throws: PlamoError.self) { try rotary.rotate(x, positions: [2, 1]) }
+    #expect(throws: PlamoError.self) { try rotary.rotate(x, positions: [1, 3]) }
+}

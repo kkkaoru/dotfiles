@@ -1,8 +1,11 @@
 import Foundation
 import MLX
 
-/// The two mask tables a prefill builds: full attention and the sliding window.
-private typealias MaskPair = (full: MLXArray?, sliding: MLXArray?)
+// Silu and the gate multiply in one compiled Metal kernel, the same shape mlx.nn.silu uses. The
+// split stays outside: shapeless compilation cannot infer its output shapes.
+private let compiledSwiGLU: @Sendable (MLXArray, MLXArray) -> MLXArray = compile(shapeless: true) {
+    gate, up in gate * sigmoid(gate) * up
+}
 
 /// PLaMo 3 in MLX Swift: the same weights, the same arithmetic, and the KV cache trimmed to the
 /// sliding window so a long conversation does not grow without bound.
@@ -162,49 +165,58 @@ public final class PlamoModel {
         onStage?("embed", hidden)
         let start = seen
         let queryPositions = (start..<(start + length)).map { $0 }
-        // One table per attention kind instead of one per layer: every layer used to rebuild the
-        // same [queries][keys] values, which is 16 identical allocations on every prefill.
-        let masks = try prefillMasks(queries: length, start: start)
+        // One sliding mask for the whole pass instead of one per layer: every sliding layer used to
+        // rebuild the same [queries][keys] values. Full-attention layers let the attention kernel
+        // apply its own causal mask instead of materialising one.
+        let sliding = slidingMask(queries: length, start: start)
 
+        // Each block's two residual adds are fused into the RMSNorm that follows them, including
+        // the final norm after the last block, so a block runs 4 norms instead of 6 kernels.
+        var h = norm(hidden, layers[0].preMixerNorm)
         for (index, layer) in layers.enumerated() {
-            let residual = hidden
-            var h = norm(hidden, layer.preMixerNorm)
             onStage?("L\(index).pre_mixer", h)
+            let residual = hidden
             h = try attention(
                 h, layer: layer, index: index, positions: queryPositions,
-                mask: layer.fullAttention ? masks.full : masks.sliding)
+                mask: layer.fullAttention ? (length > 1 ? .causal : .none) : sliding)
             onStage?("L\(index).mixer", h)
-            hidden = residual + norm(h, layer.postMixerNorm)
-
-            let residualMLP = hidden
-            h = norm(hidden, layer.preMLPNorm)
-            h = mlp(h, layer: layer)
+            let mixed = fusedAddNorm(
+                residual, norm(h, layer.postMixerNorm), layer.preMLPNorm,
+                eps: config.rmsNormEps, hidden: config.hiddenSize)
+            hidden = mixed.sum
+            h = mlp(mixed.normed, layer: layer)
             onStage?("L\(index).mlp", h)
-            hidden = residualMLP + norm(h, layer.postMLPNorm)
+            let nextNorm = index + 1 < layers.count ? layers[index + 1].preMixerNorm : finalNorm
+            let normalized = fusedAddNorm(
+                hidden, norm(h, layer.postMLPNorm), nextNorm,
+                eps: config.rmsNormEps, hidden: config.hiddenSize)
+            hidden = normalized.sum
+            h = normalized.normed
         }
         seen += length
 
-        hidden = norm(hidden, finalNorm)
-        let last = hidden[0..., (length - 1)..<length, 0...]
+        // `h` is the last block's post-MLP hidden state normalized by `finalNorm`.
+        let last = h[0..., (length - 1)..<length, 0...]
         return lmHead.matmul(last)
     }
 
-    /// The masks a prefill needs. Both cover every key the pass attends to: a sliding layer keeps
-    /// its whole cache until the pass ends, so the window is the mask's job, not the cache's.
-    private func prefillMasks(queries: Int, start: Int) throws -> MaskPair {
-        guard queries > 1 else { return (nil, nil) }
-        let dtype = embedTokens.activationDType
+    /// The mask a sliding layer needs. A pass no longer than the window attends causally to every
+    /// key, so the attention kernel's own causal mode covers it; only a longer pass needs an
+    /// explicit block, built on the GPU from two integer ramps instead of a host float matrix.
+    private func slidingMask(
+        queries: Int, start: Int
+    ) -> MLXFast.ScaledDotProductAttentionMaskMode {
+        guard queries > 1 else { return .none }
         let total = start + queries
-        func table(keys: Int, window: Int?) throws -> MLXArray {
-            let values = try Mask.causal(queries: queries, keys: keys, window: window)
-            // The mask has to carry the activation dtype: the model runs in bfloat16 and MLX will
-            // not promote a float32 mask into it.
-            return MLXArray(values).reshaped([1, 1, queries, keys]).asType(dtype)
-        }
-        return (
-            try table(keys: total, window: nil),
-            try table(keys: total, window: config.windowSize)
-        )
+        if total <= config.windowSize { return .causal }
+        let dtype = embedTokens.activationDType
+        let query = MLXArray(start..<total).reshaped([queries, 1])
+        let key = MLXArray(0..<total).reshaped([1, total])
+        let allowed = (key .<= query) .&& (key .> query - config.windowSize)
+        let zero = MLXArray(0, dtype: dtype)
+        let blocked = MLXArray(-Float.infinity, dtype: dtype)
+        return .array(
+            which(allowed, zero, blocked).reshaped([1, 1, queries, total]))
     }
 
     private func norm(_ x: MLXArray, _ weight: MLXArray) -> MLXArray {
@@ -212,7 +224,8 @@ public final class PlamoModel {
     }
 
     private func attention(
-        _ x: MLXArray, layer: Layer, index: Int, positions: [Int], mask: MLXArray?
+        _ x: MLXArray, layer: Layer, index: Int, positions: [Int],
+        mask: MLXFast.ScaledDotProductAttentionMaskMode
     ) throws -> MLXArray {
         let heads = config.numAttentionHeads
         let kvHeads = config.numKeyValueHeads
@@ -235,9 +248,8 @@ public final class PlamoModel {
         // cached key in every layer on every step; `mlx_lm` rotates with `offset` before
         // `update_and_fetch` for the same reason, and a trimmed sliding cache keeps the rotation
         // its surviving tokens already carry, which is the same value re-rotating them would give.
-        let (cos, sin) = try layer.rotary.cosSin(positions: positions)
-        q = rotate(q, cos: cos, sin: sin)
-        k = rotate(k, cos: cos, sin: sin)
+        q = try layer.rotary.rotate(q, positions: positions)
+        k = try layer.rotary.rotate(k, positions: positions)
 
         if let cache = caches[index] {
             k = concatenated([cache.keys, k], axis: 2)
@@ -270,19 +282,9 @@ public final class PlamoModel {
         return layer.oProj.matmul(out)
     }
 
-    /// PLaMo's Python rotates in float32 and casts the result back to the activation dtype. Keeping
-    /// that cast (rather than rounding cos and sin first) is what keeps greedy output identical.
-    private func rotate(_ x: MLXArray, cos: MLXArray, sin: MLXArray) -> MLXArray {
-        let parts = x.split(parts: 2, axis: -1)
-        let rotated = concatenated([-parts[1], parts[0]], axis: -1)
-        return (x * cos + rotated * sin).asType(x.dtype)
-    }
-
     private func mlp(_ x: MLXArray, layer: Layer) -> MLXArray {
-        let gate = layer.gateUp.matmul(x).split(parts: 2, axis: -1)
-        // mlx.nn.silu, without taking the whole MLXNN product for one activation.
-        let activated = gate[0] * sigmoid(gate[0])
-        return layer.downProj.matmul(activated * gate[1])
+        let parts = layer.gateUp.matmul(x).split(parts: 2, axis: -1)
+        return layer.downProj.matmul(compiledSwiGLU(parts[0], parts[1]))
     }
 
     /// How many decode steps one graph carries. Reading each token back to the host costs about

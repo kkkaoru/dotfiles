@@ -11,9 +11,14 @@ public final class Rotary {
     // recomputing sin/cos over the whole window for all 16 layers on every token.
     private var cosTable: MLXArray
     private var sinTable: MLXArray
+    // The fused Metal kernel computes frequencies from these two instead of reading the table.
+    private let theta: Float
+    private let dimensions: Int
 
     /// Builds the table for one flavour; `headDim` is the model's, not the cache's.
     public init(_ parameters: PlamoRopeParameters, headDim: Int) {
+        theta = parameters.ropeTheta
+        dimensions = headDim
         let half = max(headDim / 2, 1)
         // MLX's RoPE uses base ** (arange(0, dim, 2) / dim), i.e. 2 * i / headDim.
         let exponent = MLX.arange(0, half, dtype: .float32) * 2 / Float(max(headDim, 2))
@@ -49,5 +54,17 @@ public final class Rotary {
             cosTable[first..<(last + 1)].reshaped(shape),
             sinTable[first..<(last + 1)].reshaped(shape)
         )
+    }
+
+    /// Applies RoPE to `x` shaped [1, heads, positions.count, headDim] in one fused Metal kernel.
+    /// Positions must be contiguous: the kernel takes one starting offset for the whole pass.
+    public func rotate(_ x: MLXArray, positions: [Int]) throws -> MLXArray {
+        guard let first = positions.first, let last = positions.last, first >= 0, last >= first,
+            last - first + 1 == positions.count
+        else {
+            throw PlamoError.invalidRequest(reason: "rope positions")
+        }
+        return MLXFast.RoPE(
+            x, dimensions: dimensions, traditional: false, base: theta, scale: 1, offset: first)
     }
 }

@@ -14,13 +14,15 @@ public enum Mask {
             throw PlamoError.invalidRequest(reason: "mask shape")
         }
         if let window, window <= 0 { throw PlamoError.invalidRequest(reason: "mask window") }
-        var values = [Float](repeating: -Float.infinity, count: queries * keys)
-        let offset = keys - queries
-        for query in 0..<queries {
-            let last = max(query + offset, 0)
-            let first = window.map { max(0, last - $0 + 1) } ?? 0
-            for key in first...last { values[query * keys + key] = 0 }
+        return Array(unsafeUninitializedCapacity: queries * keys) { buffer, initialized in
+            Vector.fill(buffer, with: -Float.infinity)
+            let offset = keys - queries
+            for query in 0..<queries {
+                let last = max(query + offset, 0)
+                let first = window.map { max(0, last - $0 + 1) } ?? 0
+                Vector.fill(buffer, at: query * keys + first, count: last - first + 1, with: 0)
+            }
+            initialized = buffer.count
         }
-        return values
     }
 }
