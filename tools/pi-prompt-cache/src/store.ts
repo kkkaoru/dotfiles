@@ -21,12 +21,13 @@ const DOCUMENT = defineDoc<LedgerDocument>({
   version: 1,
   scope: "session",
   initial: () => ({ state: "" }),
+  /* Every commit replaces the full serialized ledger, so checkpointing keeps doc-2.jsonl at one line. */
+  checkpointWhen: (): boolean => true,
 });
 const CONTEXT = BACKGROUND_CONTEXT;
 /**
- * Every commit appends a full copy of the ledger and nothing reclaims it, so the sidecar grows with
- * the number of answers, and opening the session reads all of it into memory. One commit a minute
- * keeps that bounded; the ledger in memory is what the status line and /cache read.
+ * One commit a minute keeps main.jsonl small and avoids disk chatter on every response; the ledger
+ * in memory is what the status line and /cache read.
  */
 const COMMIT_INTERVAL_MS = 60_000;
 /** A ledger holds 200 rows, so a healthy sidecar is kilobytes. This large is one written before the

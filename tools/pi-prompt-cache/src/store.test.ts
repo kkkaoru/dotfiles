@@ -1,5 +1,5 @@
 // This TypeScript file is executed with Bun.
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -18,10 +18,14 @@ afterEach(async () => {
 });
 
 /** A store on a real directory, reopened from the same files the way a resumed session is. */
-async function onDisk(): Promise<{ readonly open: () => Promise<DurableLedgerStore> }> {
+async function onDisk(): Promise<{
+  readonly directory: string;
+  readonly open: () => Promise<DurableLedgerStore>;
+}> {
   const directory = await mkdtemp(path.join(tmpdir(), "pi-prompt-cache-store-"));
   directories.push(directory);
   return {
+    directory,
     open: async () =>
       DurableLedgerStore.open(
         await openNodeJsonlStorage(directory, BACKGROUND_CONTEXT, { fsync: true }),
@@ -60,6 +64,9 @@ test("only the last save is what a reopened store reads", async () => {
   const restored = await second.restore();
   expect(restored?.rows).toHaveLength(2);
   await second.close();
+
+  const content = await readFile(path.join(disk.directory, "doc-2.jsonl"), "utf8");
+  expect(content.split("\n").filter((line) => line !== "")).toHaveLength(1);
 });
 
 /** The same storage, except that every commit fails the way a full disk would. */

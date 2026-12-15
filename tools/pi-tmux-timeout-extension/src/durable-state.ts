@@ -27,17 +27,25 @@ interface WaitCheckpoint {
   readonly phase: "wait";
   readonly due: number;
 }
+interface JournalEntryTarget {
+  readonly key: string;
+  readonly supersededKey: string | undefined;
+}
 const CONTEXT = BACKGROUND_CONTEXT;
+const CHECKPOINT_DELTA_LIMIT = 64;
 const JOURNAL = defineDoc<Journal>({
   kind: "dotfiles.tmux",
   version: 1,
   scope: "session",
   initial: () => ({ records: {}, timer: null }),
+  // Compact delta history periodically so doc-2.jsonl and MemoryStorage stay bounded in long runs.
+  checkpointWhen: (_value, _operations, { deltasSinceBase }): boolean =>
+    deltasSinceBase >= CHECKPOINT_DELTA_LIMIT,
 });
 
-function entryKey(customType: string, data: unknown): string {
+function entryTarget(customType: string, data: unknown): JournalEntryTarget {
   if (customType === ACTIVE_DISPLAY_ENTRY_TYPE) {
-    return customType;
+    return { key: customType, supersededKey: undefined };
   }
   if (
     (customType === TMUX_SESSION_ENTRY_TYPE ||
@@ -48,7 +56,13 @@ function entryKey(customType: string, data: unknown): string {
     "sessionName" in data &&
     typeof data.sessionName === "string"
   ) {
-    return `${customType}:${data.sessionName}`;
+    return {
+      key: `${customType}:${data.sessionName}`,
+      supersededKey:
+        customType === TMUX_DELIVERED_ENTRY_TYPE
+          ? `${TMUX_COMPLETED_ENTRY_TYPE}:${data.sessionName}`
+          : undefined,
+    };
   }
   throw new Error("Invalid tmux journal entry");
 }
@@ -162,12 +176,15 @@ export class DurableTmuxState {
   }
 
   save(customType: string, data: unknown, afterCommit?: () => void): void {
-    const key: string = entryKey(customType, data);
+    const { key, supersededKey }: JournalEntryTarget = entryTarget(customType, data);
     const serialized: string = JSON.stringify({ type: "custom", customType, data });
     this.#enqueue(async () => {
       await this.#harness.commit(async (tx) => {
         const doc = await tx.doc(JOURNAL);
         doc.records[key] = serialized;
+        if (supersededKey !== undefined && supersededKey in doc.records) {
+          Reflect.deleteProperty(doc.records, supersededKey);
+        }
       }, CONTEXT);
       afterCommit?.();
     });

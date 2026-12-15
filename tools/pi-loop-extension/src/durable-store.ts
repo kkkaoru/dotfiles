@@ -27,6 +27,8 @@ const DOCUMENT = defineDoc<LoopDocument>({
   version: 1,
   scope: "session",
   initial: () => ({ state: "", timer: null }),
+  /* Every save replaces the full serialized state, so checkpointing keeps doc-2.jsonl at one line. */
+  checkpointWhen: (): boolean => true,
 });
 const CONTEXT = BACKGROUND_CONTEXT;
 

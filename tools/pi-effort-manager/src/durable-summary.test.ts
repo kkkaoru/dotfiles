@@ -251,3 +251,23 @@ it("reuses a finished checkpoint when Pi has not yet saved the compaction", asyn
   expect(replayed.usage.totalTokens).toBe(9);
   expect(replay).not.toHaveBeenCalled();
 });
+
+it("writes each summary save as a base checkpoint without accumulating deltas", async () => {
+  const storage: MemoryStorage = new MemoryStorage();
+  vi.spyOn(storage, "close").mockResolvedValue();
+  const store: DurableSummaryStore = await DurableSummaryStore.open(storage, "ckpt");
+  await store.save(CHECKPOINT);
+  await store.save({ ...CHECKPOINT, nextChunk: 2 });
+  await store.save({ ...CHECKPOINT, nextChunk: 3 });
+  const record = await storage.findDocument(
+    { kind: "dotfiles.effort.compaction", scope: { kind: "session" } },
+    "current",
+    BACKGROUND_CONTEXT,
+  );
+  if (record === undefined) {
+    throw new Error("Missing compaction summary document");
+  }
+  const stored = await storage.document(record.id, "current", BACKGROUND_CONTEXT);
+  expect(stored?.deltasSinceBase).toBe(0);
+  await store.close();
+});

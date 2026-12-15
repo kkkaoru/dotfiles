@@ -21,6 +21,8 @@ const DOCUMENT = defineDoc<TimelineDocument>({
   version: 1,
   scope: "session",
   initial: () => ({ state: "" }),
+  /* Every commit replaces the full serialized board, so checkpointing keeps doc-2.jsonl at one line. */
+  checkpointWhen: (): boolean => true,
 });
 const CONTEXT = BACKGROUND_CONTEXT;
 

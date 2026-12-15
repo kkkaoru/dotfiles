@@ -1,13 +1,21 @@
 // This TypeScript file is executed with Bun.
 import { execFileSync } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import process from "node:process";
 import { Harness, MemoryStorage } from "@earendil-works/pi-durable";
+import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { DurableTmuxState } from "./durable-state.ts";
 import { ACTIVE_DISPLAY_ENTRY_TYPE } from "./active-display.ts";
-import { TMUX_SESSION_ENTRY_TYPE, TMUX_DELIVERED_ENTRY_TYPE } from "./persistence.ts";
+import {
+  TMUX_COMPLETED_ENTRY_TYPE,
+  TMUX_DELIVERED_ENTRY_TYPE,
+  TMUX_SESSION_ENTRY_TYPE,
+} from "./persistence.ts";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -152,4 +160,46 @@ it("loads through the Node Pi extension loader with host module aliases", () => 
     `,
   });
   expect(output.trim()).toBe("loaded");
+});
+
+it("drops the superseded completed payload once a session is delivered", async () => {
+  const storage = new MemoryStorage();
+  vi.spyOn(storage, "close").mockResolvedValue();
+  const first = await DurableTmuxState.open(storage, vi.fn());
+  first.save(TMUX_SESSION_ENTRY_TYPE, { sessionName: "job-1" });
+  first.save(TMUX_COMPLETED_ENTRY_TYPE, { sessionName: "job-1", completion: { exitCode: 0 } });
+  first.save(TMUX_DELIVERED_ENTRY_TYPE, { sessionName: "job-1" });
+  await first.flush();
+  await first.close();
+  const second = await DurableTmuxState.open(storage, vi.fn());
+  expect(await second.restore([])).toStrictEqual([
+    { type: "custom", customType: "pi-tmux-launch-v2", data: { sessionName: "job-1" } },
+    { type: "custom", customType: "pi-tmux-delivered-v1", data: { sessionName: "job-1" } },
+  ]);
+  await second.close();
+});
+
+it("checkpoints and reclaims doc-2.jsonl once deltas reach the threshold", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "pi-tmux-checkpoint-"));
+  try {
+    const storage = await openNodeJsonlStorage(directory, BACKGROUND_CONTEXT, { fsync: false });
+    const state = await DurableTmuxState.open(storage, vi.fn());
+    Array.from({ length: 66 }, (_unused, index) => index).map((index) => {
+      state.save(TMUX_SESSION_ENTRY_TYPE, { sessionName: `job-${String(index)}` });
+      return index;
+    });
+    await state.flush();
+    await state.close();
+    const content = await readFile(path.join(directory, "doc-2.jsonl"), "utf8");
+    const lines = content.split("\n").filter((line) => line !== "");
+    expect(lines).toHaveLength(1);
+    const reopened = await DurableTmuxState.open(
+      await openNodeJsonlStorage(directory, BACKGROUND_CONTEXT, { fsync: false }),
+      vi.fn(),
+    );
+    expect(await reopened.restore([])).toHaveLength(66);
+    await reopened.close();
+  } finally {
+    await rm(directory, { force: true, recursive: true });
+  }
 });

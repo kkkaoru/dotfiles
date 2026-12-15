@@ -19,6 +19,8 @@ const DOCUMENT = defineDoc<RelationsDocument>({
   version: 1,
   scope: "session",
   initial: () => ({ state: "" }),
+  /* Every commit replaces the full serialized graph, so checkpointing keeps doc-2.jsonl at one line. */
+  checkpointWhen: (): boolean => true,
 });
 const CONTEXT = BACKGROUND_CONTEXT;
 

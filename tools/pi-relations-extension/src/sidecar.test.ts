@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -76,5 +76,32 @@ describe("openRelations", () => {
     // The lock was dropped, so the next open succeeds.
     const next = await openRelations(file, vi.fn());
     await expect(next.close()).resolves.toBeUndefined();
+  });
+
+  it("reclaims the document sidecar to one line across repeated saves", async () => {
+    const file = await sessionFile();
+    const saveOnce = async (transform: (current: Graph) => Graph): Promise<void> => {
+      const opened = await openRelations(file, vi.fn());
+      opened.store.save(transform(opened.graph));
+      await opened.store.flush();
+      await opened.close();
+    };
+    await saveOnce(() => graph());
+    await saveOnce((current) =>
+      link(current, { from: SESSION, relation: "ran", to: "tmux:pi-tmux-1" }),
+    );
+    await saveOnce((current) =>
+      link(current, { from: SESSION, relation: "ran", to: "tmux:pi-tmux-2" }),
+    );
+
+    const sidecarDirectory = `${file}${SIDECAR}`;
+    const names = await readdir(sidecarDirectory);
+    expect(names.find((name) => name.startsWith("doc-"))).toBe("doc-2.jsonl");
+    const content = await readFile(path.join(sidecarDirectory, "doc-2.jsonl"), "utf8");
+    expect(content.split("\n").filter((line) => line !== "")).toHaveLength(1);
+
+    const reopened = await openRelations(file, vi.fn());
+    expect(reopened.graph.edges).toHaveLength(3);
+    await reopened.close();
   });
 });

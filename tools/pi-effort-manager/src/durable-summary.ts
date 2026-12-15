@@ -34,6 +34,8 @@ const DOCUMENT = defineDoc<SummaryDocument>({
   version: 1,
   scope: "session",
   initial: () => ({ key: "", checkpoint: "" }),
+  /* Every save replaces the full serialized checkpoint, so checkpointing keeps doc-2.jsonl at one line. */
+  checkpointWhen: (): boolean => true,
 });
 const USAGE_KEYS: readonly string[] = ["input", "output", "cacheRead", "cacheWrite", "totalTokens"];
 const COST_KEYS: readonly string[] = ["input", "output", "cacheRead", "cacheWrite", "total"];

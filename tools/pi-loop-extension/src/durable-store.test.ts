@@ -1,8 +1,12 @@
 // This TypeScript file is executed with Bun.
 import { execFileSync } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import process from "node:process";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineDoc, Harness, MemoryStorage } from "@earendil-works/pi-durable";
+import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { DurableLoopStore } from "./durable-store.ts";
@@ -231,4 +235,31 @@ it("loads through the Node Pi extension loader with host module aliases", () => 
     `,
   });
   expect(output.trim()).toBe("loaded");
+});
+
+it("reclaims doc-2.jsonl to one base record across repeated saves", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "pi-loop-checkpoint-"));
+  try {
+    const store = await DurableLoopStore.open(
+      await openNodeJsonlStorage(directory, BACKGROUND_CONTEXT, { fsync: false }),
+      vi.fn(),
+    );
+    store.save({ ...EMPTY, paused: true });
+    store.save({ ...EMPTY, paused: false, nextId: 2 });
+    store.save({ ...EMPTY, paused: true, nextId: 3 });
+    await store.flush();
+    await store.close();
+    const content = await readFile(path.join(directory, "doc-2.jsonl"), "utf8");
+    const lines = content.split("\n").filter((line) => line !== "");
+    expect(lines).toHaveLength(1);
+    const reopened = await DurableLoopStore.open(
+      await openNodeJsonlStorage(directory, BACKGROUND_CONTEXT, { fsync: false }),
+      vi.fn(),
+    );
+    const restored = await reopened.restore(undefined);
+    expect(restored?.nextId).toBe(3);
+    await reopened.close();
+  } finally {
+    await rm(directory, { force: true, recursive: true });
+  }
 });
