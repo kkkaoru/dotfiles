@@ -65,6 +65,29 @@ test('enclosed spans are hidden from the model and put back', () => {
   assert.equal(restoreEnclosed(masked, spans), text)
 })
 
+test('paths and file names are hidden from the model', () => {
+  const verbatim = [
+    '/var/folders/x9/_kzllm216dv842h4t1xp4t_h0000gn/T/pi-clipboard-d0c24e8c-e2de-4e5e-8f23-e57058f8b141.png',
+    '////x9/_kzllm216dv842h4t1xp4t_h0000gn/T/pi-clipboard-d0c24e8c-e2de-4e5e-8f23-e57058f8b141.png',
+    'see https://example.com/x for details',
+    'open src/index.ts',
+    'C:\\Users\\me\\notes.md',
+    './tools/dsh-plamo-translate/client.js',
+  ]
+  const prose = [
+    'Resolve the issue where the display is broken.',
+    'He said yes, or no.',
+    'This is ordinary English prose.',
+    'It is 62.50% done, 15 turns and 939 steps.',
+  ]
+  for (const text of verbatim) {
+    const { masked, spans } = protectEnclosed(text)
+    assert.equal(spans.length > 0, true, `should be hidden: ${text}`)
+    assert.equal(restoreEnclosed(masked, spans), text)
+  }
+  for (const text of prose) assert.equal(protectEnclosed(text).spans.length, 0, `should be translated: ${text}`)
+})
+
 test('keeps an enclosed span verbatim through a translation', async () => {
   const fetch = async (_url, init) => {
     const sent = JSON.parse(init.body).prompt

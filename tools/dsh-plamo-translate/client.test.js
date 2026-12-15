@@ -58,24 +58,16 @@ const props = (node) => ({
   turnProcess: undefined,
 })
 
-test('takes over the assistant node without re-declaring its child slots', () => {
+test('apply installs the reply implementation without shadowing a slot', () => {
   const registered = []
   client.apply({
     slots: {
-      inject: (_name, register) => register(),
-      register: (options, component) => { registered.push({ options, component }); return () => {} },
+      inject: () => { throw new Error('must not register') },
+      register: (...args) => registered.push(args),
     },
   })
-  assert.equal(registered.length, 1)
-  assert.equal(registered[0].options.name, 'conversation.chat.node')
-  assert.equal(registered[0].options.key, 'assistant-step')
-  // The shipped entry declares `reasoning.body` and `message.images`; a slot may
-  // be declared once, so declaring them here throws "already declared".
-  assert.equal(registered[0].options.children, undefined)
-  assert.equal(registered[0].options.locale, 'chat')
-  // A second instance is a hot update: it must not register again.
-  client.apply({ slots: { inject: () => { throw new Error('must not re-register') } } })
-  assert.equal(registered.length, 1)
+  assert.equal(registered.length, 0)
+  assert.equal(typeof client.test.live.reply, 'function')
 })
 
 test('the shell renders the live implementation and follows a swap', () => {
@@ -141,25 +133,4 @@ test('the page is forced onto a Japanese font stack', () => {
   assert.equal(fake.documentElement.lang, 'ja')
   assert.match(created[0].textContent, /Hiragino Sans/)
   assert.match(created[0].textContent, /--dsw-font-family/)
-})
-
-test('paths and code are left exactly as authored', () => {
-  // The local model rewrites a path into prose, so a node holding one is never
-  // sent. Both the attachment path the user pastes and fenced code count.
-  const verbatim = [
-    '/var/folders/x9/_kzllm216dv842h4t1xp4t_h0000gn/T/pi-clipboard-d0c24e8c-e2de-4e5e-8f23-e57058f8b141.png',
-    '////x9/_kzllm216dv842h4t1xp4t_h0000gn/T/pi-clipboard-d0c24e8c-e2de-4e5e-8f23-e57058f8b141.png',
-    'see https://example.com/x for details',
-    'open src/index.ts',
-    'C:\\Users\\me\\notes.md',
-    './tools/dsh-plamo-translate/client.js',
-  ]
-  const prose = [
-    'Resolve the issue where the display is broken.',
-    'He said yes, or no.',
-    'This is ordinary English prose.',
-    'It is 62.50% done, 15 turns and 939 steps.',
-  ]
-  for (const text of verbatim) assert.equal(client.test.looksVerbatim(text), true, `should be verbatim: ${text}`)
-  for (const text of prose) assert.equal(client.test.looksVerbatim(text), false, `should be translated: ${text}`)
 })

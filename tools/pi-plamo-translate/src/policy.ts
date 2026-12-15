@@ -19,11 +19,10 @@ export const RESUME_LINE_BUDGET = 120;
 // Two lines per request, so 128 requests is the most one text may ever cost.
 // Anything longer is a transcript dump, not prose the user is waiting to read.
 export const LINE_LIMIT = 256;
-// Thinking is drawn only when the user expands it, so translating it costs nothing while hidden.
+// Thinking is internal narration, not a reply the user reads; translating it saturates the server.
 export const DISPLAY_TYPES = [
   "user",
   "assistant",
-  "assistant-thinking",
   "summary",
 ] satisfies readonly MarkdownMessageType[];
 
@@ -104,11 +103,23 @@ export function textBlock(block: unknown): string | undefined {
   return trimmed === "" ? undefined : trimmed;
 }
 
+function isToolCall(block: unknown): boolean {
+  return (
+    typeof block === "object" && block !== null && "type" in block && block.type === "toolCall"
+  );
+}
+
+/** Only the assistant's final reply is worth translating: a message that calls a tool is narration
+ *  the user is not waiting to read. */
 export function assistantTexts(message: {
   readonly content?: unknown;
   readonly role: string;
 }): readonly string[] {
-  if (message.role !== "assistant" || !Array.isArray(message.content)) {
+  if (
+    message.role !== "assistant" ||
+    !Array.isArray(message.content) ||
+    message.content.some(isToolCall)
+  ) {
     return [];
   }
   return message.content.flatMap((block: unknown) => {

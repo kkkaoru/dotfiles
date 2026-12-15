@@ -152,8 +152,8 @@ async function loadBehavior(endpoint, lang) {
   // to the model in English, the reply comes back to the screen in Japanese.
   const translate = (text) => mod.translateText(fetch, endpoint, text, lang)
   const toJapanese = async (text) => (mod.isInLanguage(text, 'ja')
-    ? text
-    : await mod.translateText(fetch, endpoint, text, 'ja'))
+    ? { text, skipped: true }
+    : { text: await mod.translateText(fetch, endpoint, text, 'ja'), skipped: false })
   return { translate, toJapanese, translateParts: (parts) => mod.translateParts(parts, translate, lang) }
 }
 
@@ -195,7 +195,7 @@ async function translateRoute(state, req, res, peer) {
     sendJson(res, 400, { code: 'bad-request', message: 'text is required' })
     return
   }
-  sendJson(res, 200, { text: await state.behavior.toJapanese(body.text) })
+  sendJson(res, 200, await state.behavior.toJapanese(body.text))
 }
 
 /** The browser half's current source, for an in-place hot update. */

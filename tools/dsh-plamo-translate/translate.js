@@ -13,6 +13,9 @@ export const plamoPrompt = (text, lang) =>
 const STOP = ['<|plamo:tag|>', '<|plamo:bos|>']
 // Enough for one prompt; a longer text is left as written rather than truncated.
 const MAX_TOKENS = 4096
+// The model decodes one request at a time; a text past this stays English so one reply
+// cannot hold the server for minutes.
+const MAX_CHARS = 1500
 const KANA = /[\u3040-\u30ff]/g
 const HAN = /[\u3400-\u9fff]/g
 const LETTER = /\p{L}/gu
@@ -22,12 +25,12 @@ const JAPANESE_SHARE = 0.3
 const count = (text, pattern) => text.match(pattern)?.length ?? 0
 
 /**
- * Spans the reader must be able to copy exactly: fenced and inline code, and
- * 「」 or "" quotes. The translation model rewrites them (it turned
- * `/var/folders/…/pi-clipboard-….png` into prose), so they are swapped for
- * placeholders and put back after it answers.
+ * Spans the reader must be able to copy exactly: fenced and inline code, 「」
+ * or "" quotes, and paths, URLs or file names. The translation model rewrites
+ * them (it turned `/var/folders/…/pi-clipboard-….png` into prose), so they are
+ * swapped for placeholders and put back after it answers.
  */
-const ENCLOSED = /```[\s\S]*?```|`[^`\n]*`|「[^」\n]*」|"[^"\n]*"/gu
+const ENCLOSED = /```[\s\S]*?```|`[^`\n]*`|「[^」\n]*」|"[^"\n]*"|(?:^|[\s("'`])(?:~\/|\/|[A-Za-z]:\\|https?:\/\/)\S|\S+\.(?:png|jpe?g|gif|webp|json|jsonl|ya?ml|toml|ts|tsx|js|mjs|py|sh|md|txt|csv|zst|log)\b/gu
 const placeholder = (index) => `⟦${index}⟧`
 
 /**
@@ -81,16 +84,17 @@ export function completionText(body) {
  * @param timeoutMs - deadline for the whole request.
  * @returns translated text, or `text` when nothing usable arrived.
  */
-export async function translateText(fetchImpl, endpoint, text, lang, timeoutMs = 30_000) {
+export async function translateText(fetchImpl, endpoint, text, lang, timeoutMs = 60_000) {
   // Enclosed spans never reach the model, so it cannot rewrite them.
   const { masked, spans } = protectEnclosed(text)
+  if (masked.length > MAX_CHARS) return text
   try {
     const response = await fetchImpl(`${endpoint}/v1/completions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         prompt: plamoPrompt(masked, lang),
-        max_tokens: MAX_TOKENS,
+        max_tokens: Math.min(MAX_TOKENS, 64 + Math.ceil(masked.length * 2)),
         temperature: 0,
         stop: STOP,
       }),

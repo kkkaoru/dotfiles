@@ -54,8 +54,9 @@ test("a message without text blocks costs nothing", () => {
     message("m3", [{ type: "toolCall", name: "ls", arguments: {} }]),
     message("m4", text("   ")),
     message("m5", [...text("Kept"), { type: "toolCall", name: "ls", arguments: {} }]),
+    message("m6", text("Final reply")),
   ];
-  expect([...ids(entries)]).toEqual(["m5"]);
+  expect([...ids(entries)]).toEqual(["m6"]);
 });
 
 test("a text already translated or excluded costs nothing", () => {

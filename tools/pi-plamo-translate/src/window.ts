@@ -1,6 +1,6 @@
 // This TypeScript file is executed with Bun.
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { RESUME_LINE_BUDGET, textBlock } from "./policy.ts";
+import { assistantTexts, RESUME_LINE_BUDGET } from "./policy.ts";
 import type { Runtime, SessionContextLike } from "./runtime.ts";
 
 function entryTexts(entry: SessionEntry): readonly string[] {
@@ -10,14 +10,7 @@ function entryTexts(entry: SessionEntry): readonly string[] {
   if (entry.type !== "message") {
     return [];
   }
-  const content: unknown = "content" in entry.message ? entry.message.content : undefined;
-  if (!Array.isArray(content)) {
-    return [];
-  }
-  return content.flatMap((block: unknown) => {
-    const text = textBlock(block);
-    return text === undefined ? [] : [text];
-  });
+  return assistantTexts(entry.message);
 }
 
 function pendingLines(runtime: Runtime, entry: SessionEntry): number {
@@ -33,12 +26,7 @@ export function recentResumedIds(runtime: Runtime, ctx: SessionContextLike): Rea
   if (!ctx.sessionManager) {
     return new Set();
   }
-  const entries = ctx.sessionManager
-    .buildContextEntries()
-    .filter(
-      (entry) =>
-        entry.type === "message" || entry.type === "compaction" || entry.type === "branch_summary",
-    );
+  const entries = ctx.sessionManager.buildContextEntries();
   const ids: string[] = [];
   let budget = RESUME_LINE_BUDGET;
   for (const entry of entries.toReversed()) {

@@ -20,6 +20,9 @@ const TOKENS_PER_CHAR = 4;
 const MIN_TOKENS = 64;
 const MAX_TOKENS = 4096;
 const READY_TIMEOUT_MS = 60_000;
+// The daemon serves one request at a time, so a queued prompt can wait behind a long one; a
+// Deadline keeps a single stuck request from holding the client forever.
+const REQUEST_TIMEOUT_MS = 120_000;
 // Readiness lands under a second after the spawn, so a short poll keeps most of that second back.
 const READY_POLL_MS = 50;
 /**
@@ -59,6 +62,7 @@ export interface RequestInitLike {
   readonly method?: string;
   /** A Unix socket to send the request over; without it the URL's host and port are used. */
   readonly socketPath?: string | undefined;
+  readonly signal?: AbortSignal | undefined;
 }
 
 export type FetchLike = (url: string, init?: RequestInitLike) => Promise<ResponseLike>;
@@ -270,6 +274,7 @@ async function request(
   const response = await call(deps, port, "/v1/completions", {
     method: "POST",
     headers: { "content-type": "application/json" },
+    signal: globalThis.AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     body: JSON.stringify({
       prompt: plamoPrompt(text, lang),
       max_tokens: cap,

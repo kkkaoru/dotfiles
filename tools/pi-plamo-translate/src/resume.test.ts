@@ -80,7 +80,7 @@ test("a session that opens with history translates about three screens of it", (
 
   expect(displayOf(box, "Live reply", shown)).toBe("Live reply");
   // A live message carries no id, so drawing it is what schedules it.
-  // That is the only path an expanded thinking block has: message_end carries text blocks alone.
+  // Message_end carries text blocks alone, so a live reply is scheduled when it is drawn.
   expect(box.pending.has("Live reply")).toBe(true);
   expect(displayOf(box, "Streaming reply", { ...shown, isStreaming: true })).toBe(
     "Streaming reply",

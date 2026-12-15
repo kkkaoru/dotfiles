@@ -119,6 +119,9 @@ function bundleFactory(require) {
       } catch { /* diagnostics never break a render */ }
     }
 
+    /** The Host skipped the text because it already reads as Japanese. */
+    const SKIPPED = Symbol('skipped')
+
     /** Ask the Host for one translation; null when it has none. */
     async function japanese(text) {
       const cached = cache.get(text)
@@ -134,6 +137,10 @@ function bundleFactory(require) {
           return null
         }
         const body = await response.json()
+        if (body?.skipped === true) {
+          diag('translate-unchanged', { chars: text.length })
+          return SKIPPED
+        }
         const translated = typeof body?.text === 'string' && body.text !== text ? body.text : null
         if (translated !== null) {
           cache.set(text, translated)
@@ -177,7 +184,7 @@ function bundleFactory(require) {
         // Streaming text changes on every chunk; translate the settled text once.
         if (streaming) return undefined
         let alive = true
-        japanese(text).then((translated) => { if (alive && translated !== null) setShown(translated) })
+        japanese(text).then((translated) => { if (alive && typeof translated === 'string') setShown(translated) })
         return () => { alive = false }
       }, [text, streaming])
       return React.createElement(MarkdownText, {
@@ -474,7 +481,6 @@ function bundleFactory(require) {
     const RETRIES = new WeakMap()
     /** When a node may be asked again after the model declined or timed out. */
     const RETRY_AT = new WeakMap()
-    const KANA = /[\u3040-\u30ff]/
     // The local model serves one request at a time: a second concurrent call
     // answers with the input unchanged, so requests are chained here.
     let translating = Promise.resolve(null)
@@ -497,6 +503,9 @@ function bundleFactory(require) {
     // take a dozen strings; four was sized for the cold number and left the
     // newest rows English for minutes.
     const MAX_PER_PASS = 12
+    // The model serves one request at a time; a node past this stays English rather than
+    // holding the server for minutes and timing out.
+    const MAX_CHARS = 1500
 
     /** Every text node under `root`, in document order. */
     function textNodes(root) {
@@ -512,8 +521,11 @@ function bundleFactory(require) {
       // `closest`, not just the parent: a fenced block is `<pre><code><span>`, so
       // the text node's own parent is a span and the code was translated.
       if (parent === null || parent.closest(SKIP_SELECTOR) !== null) return false
+      // Collapsed reasoning and hidden panels are not on screen; translating them
+      // only costs the single-request server time.
+      if (typeof parent.checkVisibility === 'function' && !parent.checkVisibility()) return false
       const text = node.nodeValue?.trim() ?? ''
-      if (text.length < 2 || !LATIN.test(text)) return false
+      if (text.length < 2 || text.length > MAX_CHARS || !LATIN.test(text)) return false
       if (looksVerbatim(text)) return false
       if ((RETRY_AT.get(node) ?? 0) > Date.now()) return false
       return SETTLED.get(node) !== node.nodeValue
@@ -525,11 +537,25 @@ function bundleFactory(require) {
       SETTLED.set(node, node.nodeValue)
     }
 
+    // One pass at a time: the 2s interval and every mutation used to start
+    // overlapping passes that queued the same nodes again and again, keeping the
+    // single-request model busy forever.
+    let displayBusy = false
+    async function translateDisplay() {
+      if (displayBusy) return 0
+      displayBusy = true
+      try {
+        return await translatePass()
+      } finally {
+        displayBusy = false
+      }
+    }
+
     /**
      * One translation pass. A node is translated only after a pass in which it
      * did not change, so a streaming reply is left alone until it settles.
      */
-    async function translateDisplay() {
+    async function translatePass() {
       let done = 0
       let asked = 0
       // Newest first: the end of the document is the reply the user is reading,
@@ -555,12 +581,12 @@ function bundleFactory(require) {
         }
         asked += 1
         const japaneseText = await queueTranslation(text)
+        PENDING.delete(node)
+        if (japaneseText === SKIPPED) {
+          SETTLED.set(node, node.nodeValue)
+          continue
+        }
         if (japaneseText === null) {
-          // Already Japanese: nothing to do.
-          if (KANA.test(text)) {
-            SETTLED.set(node, node.nodeValue)
-            continue
-          }
           // A busy model or a timeout is transient. Retiring the node here is
           // what left reasoning blocks English for good, so it backs off and
           // comes back instead.
@@ -619,6 +645,7 @@ function bundleFactory(require) {
 
     /** Translate what the chat shows, and keep translating as it changes. */
     function startDomTranslation() {
+      if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return
       // A hot swap installs a fresh closure, so the previous interval and
       // observer are retired here. Keeping the old ones alive was why an update
       // appeared to do nothing: the previous bundle kept running with its own

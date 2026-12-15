@@ -93,9 +93,15 @@ test("only non-empty assistant text blocks are collected", () => {
   expect(
     assistantTexts({
       role: "assistant",
-      content: [{ type: "text", text: " Add a tab " }, { type: "toolCall" }],
+      content: [{ type: "text", text: " Add a tab " }],
     }),
   ).toStrictEqual(["Add a tab"]);
+  expect(
+    assistantTexts({
+      role: "assistant",
+      content: [{ type: "text", text: " Working on it " }, { type: "toolCall" }],
+    }),
+  ).toStrictEqual([]);
 });
 
 test("the cache keeps the newest 200 entries", () => {
