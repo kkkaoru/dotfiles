@@ -407,3 +407,43 @@ dense one on the tiny model — but Core ML's runtime did not fold the LUT at co
 The compiled chunk model was 33 MB against 67 MB dense, so the LUT was being expanded to fp16 on
 every prediction (~547M weights, ~1.1 GB per pass). The change was reverted; the shipped binary
 is the pass-four build, and Core ML remains a `--backend npu` fallback behind `--backend gpu`.
+
+## 11. Pass six: fused q/k norm and RoPE, and norms folded around residual adds
+
+The MLX block still launched two kernels per residual boundary (`rmsNorm` followed by the pass-four
+fused add+norm) and four per attention projection (two RMSNorms, two RoPEs, plus the v slice
+copy). Two Metal kernels now cover both paths:
+
+- **`fusedNormAddNorm`.** One kernel computes `b = rmsNorm(x, w1)`, `sum = a + b` and
+  `normed = rmsNorm(sum, w2)`, writing `sum` and `normed` from one pass over the row. It replaces
+  two launches per residual boundary, so a block runs two such kernels instead of four, with the
+  final norm folded into the last block.
+- **`qkNormRoPE`.** One kernel runs q and k RMSNorm, applies RoPE to both with `log2(theta)`
+  frequencies, and copies v into a contiguous output, replacing two RMSNorm launches, two RoPE
+  launches and the v copy/reshape per layer. Rotation still happens on the new tokens before they
+  join the KV cache, so cached keys keep the rotation they were written with.
+- **Request memory.** `generate` clears the KV cache when it returns, and `complete` returns the
+  Metal buffer cache to the system after the MLX request, so a request leaves neither its KV
+  arrays (~4 MB at a 500-token prompt) nor its cached Metal buffers behind. On the running server
+  a 315-token prompt left RSS at 574.4 MB before and 574.5 MB after (+80 KB).
+- **`Rotary`.** Only `logBase` is kept; the frequency table and dimensions moved into the fused
+  kernel, and `RotaryTests` checks that a larger theta changes the frequencies.
+
+Measured with the same model, prompt and GPU backend, alternating the pass-four release binary
+(`/tmp/plamo-swift-prev`) and the pass-six release binary for four rounds each:
+
+| metric | before | after | change |
+|---|---|---|---|
+| prefill, 22 tokens, eval | 8.67 ms median (7.79–14.86) | 8.19 ms (7.60–8.30) | −5.5% |
+| prefill, 500 tokens, eval | 39.51 ms (38.37–41.21) | 32.86 ms (32.18–34.43) | −16.8% |
+| decode step, eval | 2.83 ms (2.69–2.88) | 2.525 ms (2.52–2.54) | −10.8% |
+| decode step, graph build | 0.365 ms (0.30–0.56) | 0.365 ms (0.36–0.51) | unchanged |
+
+Greedy output is byte-identical to the pass-four build on the benchmark prompt (`Hello, world. It's
+a nice day today, isn't it?`), and `scripts/check.sh` passes format, lint, warnings-as-errors,
+SourceKit, 185 tests and the 95% per-file coverage gate (98.37% total, 3684/3745 lines). The service was reinstalled and reloaded from
+the pass-six release build; the running server answers the same prompts with the same text. Its
+footprint is dominated by the 479 MB pinned weight mapping; the non-mapped MLX/Metal footprint
+measured 121 MB on the pass-four binary and 123 MB on pass-six after requests, with the
+`IOAccelerator` buffer category down from 11 MB to 6.5 MB because the buffer cache is returned
+after each request (it was 31 MB before that release was added). Decode is still bandwidth-bound at ~2.5 ms for 479 MB (~190 GB/s).
