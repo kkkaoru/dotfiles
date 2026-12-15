@@ -339,6 +339,9 @@ public actor ModelRuntime: CompletionProviding, TokenCounting {
             produced = try model.generate(
                 prompt: promptIDs, maxTokens: request.maxTokens,
                 stopIDs: Set(config.eosTokenId))
+            // `generate` returned, so its arrays are gone; the Metal buffers they borrowed can
+            // go back too instead of sitting in the cache until the next request.
+            MLXMemory.release()
         case .coreML(var decoder):
             produced = try decoder.generate(
                 prompt: promptIDs, maxTokens: request.maxTokens,
