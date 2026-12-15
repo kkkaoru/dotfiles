@@ -103,17 +103,57 @@ private func tinyDirectory(_ name: String) throws -> URL {
     #expect(throws: PlamoError.self) { try PlamoModel.load(directory: directory) }
 }
 
-@Test func fusedAddNormMatchesSeparateAddAndNorm() throws {
+@Test func fusedNormAddNormMatchesSeparateNormsAndAdd() throws {
     let config = try TinyModel.config()
     let hidden = config.hiddenSize
     let residual = MLXArray((0..<(hidden * 3)).map { Float($0) / 7 - 1 }).reshaped([1, 3, hidden])
-    let output = MLXArray((0..<(hidden * 3)).map { Float(($0 * 5) % 11) / 11 - 0.5 }).reshaped([
+    let input = MLXArray((0..<(hidden * 3)).map { Float(($0 * 5) % 11) / 11 - 0.5 }).reshaped([
         1, 3, hidden,
     ])
-    let weight = MLXArray([Float](repeating: 1.5, count: hidden))
-    let fused = fusedAddNorm(residual, output, weight, eps: config.rmsNormEps, hidden: hidden)
-    let sum = residual + output
-    let expected = MLXFast.rmsNorm(sum, weight: weight, eps: config.rmsNormEps)
+    let weight1 = MLXArray([Float](repeating: 1.5, count: hidden))
+    let weight2 = MLXArray([Float](repeating: 0.75, count: hidden))
+    let fused = fusedNormAddNorm(
+        residual, input, weight1, weight2, eps: MLXArray(config.rmsNormEps))
+    let normalized = MLXFast.rmsNorm(input, weight: weight1, eps: config.rmsNormEps)
+    let sum = residual + normalized
+    let expected = MLXFast.rmsNorm(sum, weight: weight2, eps: config.rmsNormEps)
     #expect(allClose(fused.sum, sum, rtol: 1e-5, atol: 1e-5).item(Bool.self))
     #expect(allClose(fused.normed, expected, rtol: 1e-5, atol: 1e-5).item(Bool.self))
+}
+
+@Test func qkNormRoPEMatchesSeparateNormAndRotation() throws {
+    for dtype in [DType.float32, DType.bfloat16] {
+        let length = 3
+        let heads = 2
+        let kvHeads = 1
+        let headDim = 4
+        let qDim = heads * headDim
+        let kvDim = kvHeads * headDim
+        let count = length * (qDim + 2 * kvDim)
+        let values = MLXArray((0..<count).map { Float($0) / 9 - 1 })
+        let qkv = values.reshaped([length, qDim + 2 * kvDim]).asType(dtype)
+        let qWeight = MLXArray([Float](repeating: 1.5, count: headDim)).asType(dtype)
+        let kWeight = MLXArray([Float](repeating: 0.5, count: headDim)).asType(dtype)
+        let eps: Float = 1e-5
+        let json = "{\"rope_type\":\"default\",\"rope_theta\":10000}"
+        let parameters = try JSONDecoder().decode(PlamoRopeParameters.self, from: Data(json.utf8))
+        let rotary = Rotary(parameters)
+        let parts = qkv.split(indices: [qDim, qDim + kvDim], axis: -1)
+        func expected(_ x: MLXArray, _ weight: MLXArray) -> MLXArray {
+            let normed = MLXFast.rmsNorm(
+                x.reshaped([1, length, -1, headDim]).transposed(0, 2, 1, 3), weight: weight,
+                eps: eps)
+            return MLXFast.RoPE(
+                normed, dimensions: headDim, traditional: false, base: 10_000, scale: 1, offset: 5)
+        }
+        let kernel = QKNormRoPE(
+            qWeight: qWeight, kWeight: kWeight, eps: MLXArray(eps), logBase: rotary.logBase,
+            heads: heads, kvHeads: kvHeads, headDim: headDim)
+        let fused = kernel(qkv, offset: MLXArray(Int32(5)))
+        let q = fused.q.reshaped([1, length, heads, headDim]).transposed(0, 2, 1, 3)
+        let k = fused.k.reshaped([1, length, kvHeads, headDim]).transposed(0, 2, 1, 3)
+        #expect(allClose(q, expected(parts[0], qWeight), rtol: 1e-3, atol: 1e-3).item(Bool.self))
+        #expect(allClose(k, expected(parts[1], kWeight), rtol: 1e-3, atol: 1e-3).item(Bool.self))
+        #expect(allClose(fused.v, parts[2]).item(Bool.self))
+    }
 }

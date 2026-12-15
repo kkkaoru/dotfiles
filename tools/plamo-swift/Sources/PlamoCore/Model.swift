@@ -18,8 +18,7 @@ public final class PlamoModel {
         internal let postMixerNorm: MLXArray
         internal let preMLPNorm: MLXArray
         internal let postMLPNorm: MLXArray
-        internal let qNorm: MLXArray
-        internal let kNorm: MLXArray
+        internal let qkNorm: QKNormRoPE
         internal let qkv: Quant
         internal let oProj: Quant
         internal let gateUp: Quant
@@ -39,6 +38,9 @@ public final class PlamoModel {
     private let embedTokens: Quant
     private let finalNorm: MLXArray
     private let lmHead: Quant
+    /// `rmsNormEps` as a 0-dim array, reused by every fused norm kernel instead of allocating one
+    /// scalar per call.
+    private let eps: MLXArray
     private var caches: [Cache?]
     private var seen = 0
     /// The packed cache these weights were adopted from, so its pages can be returned once they are
@@ -84,14 +86,16 @@ public final class PlamoModel {
         else {
             throw PlamoError.invalidConfig(field: "rope_parameters")
         }
-        let full = Rotary(fullParameters, headDim: config.headDim)
-        let sliding = Rotary(slidingParameters, headDim: config.headDim)
+        let full = Rotary(fullParameters)
+        let sliding = Rotary(slidingParameters)
+        let eps = MLXArray(config.rmsNormEps)
 
         var layers = [Layer]()
         layers.reserveCapacity(config.numHiddenLayers)
         for index in 0..<config.numHiddenLayers {
             let base = "model.layers.layers.\(index)"
             let fullAttention = (index + 1).isMultiple(of: config.slidingWindowPattern)
+            let rotary = fullAttention ? full : sliding
             layers.append(
                 Layer(
                     preMixerNorm: try shifted("\(base).pre_mixer_norm.weight", 1, dtype),
@@ -99,14 +103,16 @@ public final class PlamoModel {
                     preMLPNorm: try shifted("\(base).pre_mlp_norm.weight", 1, dtype),
                     postMLPNorm: try shifted(
                         "\(base).post_mlp_norm.weight", 1 / pow(Float(5), 1.5), dtype),
-                    qNorm: try shifted("\(base).mixer.q_norm.weight", 1, dtype),
-                    kNorm: try shifted("\(base).mixer.k_norm.weight", 1, dtype),
+                    qkNorm: QKNormRoPE(
+                        qWeight: try shifted("\(base).mixer.q_norm.weight", 1, dtype),
+                        kWeight: try shifted("\(base).mixer.k_norm.weight", 1, dtype),
+                        eps: eps, logBase: rotary.logBase, heads: config.numAttentionHeads,
+                        kvHeads: config.numKeyValueHeads, headDim: config.headDim),
                     qkv: try Quant(arrays: arrays, prefix: "\(base).mixer.qkv_proj"),
                     oProj: try Quant(arrays: arrays, prefix: "\(base).mixer.o_proj"),
                     gateUp: try Quant(arrays: arrays, prefix: "\(base).mlp.gate_up_proj"),
                     downProj: try Quant(arrays: arrays, prefix: "\(base).mlp.down_proj"),
-                    fullAttention: fullAttention,
-                    rotary: fullAttention ? full : sliding))
+                    fullAttention: fullAttention, rotary: rotary))
         }
 
         return PlamoModel(
@@ -129,6 +135,7 @@ public final class PlamoModel {
         self.embedTokens = embedTokens
         self.finalNorm = finalNorm
         self.lmHead = lmHead
+        self.eps = MLXArray(config.rmsNormEps)
         self.caches = Array(repeating: nil, count: config.numHiddenLayers)
     }
 
@@ -164,32 +171,29 @@ public final class PlamoModel {
         var hidden = embedded
         onStage?("embed", hidden)
         let start = seen
-        let queryPositions = (start..<(start + length)).map { $0 }
         // One sliding mask for the whole pass instead of one per layer: every sliding layer used to
         // rebuild the same [queries][keys] values. Full-attention layers let the attention kernel
         // apply its own causal mask instead of materialising one.
         let sliding = slidingMask(queries: length, start: start)
+        let offset = MLXArray(Int32(start))
 
-        // Each block's two residual adds are fused into the RMSNorm that follows them, including
-        // the final norm after the last block, so a block runs 4 norms instead of 6 kernels.
+        // Each block's two residual adds are fused with the norms around them, including the
+        // final norm after the last block, so a block runs 4 norms and 2 adds in 2 kernels.
         var h = norm(hidden, layers[0].preMixerNorm)
         for (index, layer) in layers.enumerated() {
             onStage?("L\(index).pre_mixer", h)
             let residual = hidden
             h = try attention(
-                h, layer: layer, index: index, positions: queryPositions,
+                h, layer: layer, index: index, offset: offset,
                 mask: layer.fullAttention ? (length > 1 ? .causal : .none) : sliding)
             onStage?("L\(index).mixer", h)
-            let mixed = fusedAddNorm(
-                residual, norm(h, layer.postMixerNorm), layer.preMLPNorm,
-                eps: config.rmsNormEps, hidden: config.hiddenSize)
+            let mixed = fusedNormAddNorm(
+                residual, h, layer.postMixerNorm, layer.preMLPNorm, eps: eps)
             hidden = mixed.sum
             h = mlp(mixed.normed, layer: layer)
             onStage?("L\(index).mlp", h)
             let nextNorm = index + 1 < layers.count ? layers[index + 1].preMixerNorm : finalNorm
-            let normalized = fusedAddNorm(
-                hidden, norm(h, layer.postMLPNorm), nextNorm,
-                eps: config.rmsNormEps, hidden: config.hiddenSize)
+            let normalized = fusedNormAddNorm(hidden, h, layer.postMLPNorm, nextNorm, eps: eps)
             hidden = normalized.sum
             h = normalized.normed
         }
@@ -224,32 +228,25 @@ public final class PlamoModel {
     }
 
     private func attention(
-        _ x: MLXArray, layer: Layer, index: Int, positions: [Int],
+        _ x: MLXArray, layer: Layer, index: Int, offset: MLXArray,
         mask: MLXFast.ScaledDotProductAttentionMaskMode
     ) throws -> MLXArray {
         let heads = config.numAttentionHeads
         let kvHeads = config.numKeyValueHeads
         let headDim = config.headDim
-        let length = positions.count
-
-        let qkv = layer.qkv.matmul(x)
+        let length = x.dim(1)
         let qDim = heads * headDim
         let kvDim = kvHeads * headDim
-        let parts = qkv.split(indices: [qDim, qDim + kvDim], axis: -1)
-        var q = parts[0].reshaped([1, length, heads, headDim]).transposed(0, 2, 1, 3)
-        var k = parts[1].reshaped([1, length, kvHeads, headDim]).transposed(0, 2, 1, 3)
-        var v = parts[2].reshaped([1, length, kvHeads, headDim]).transposed(0, 2, 1, 3)
 
-        q = norm(q, layer.qNorm)
-        k = norm(k, layer.kNorm)
-
-        // Rotate the new tokens before they join the cache. A cached key keeps the rotation it was
-        // written with, so a decode step touches one token per layer instead of re-rotating every
-        // cached key in every layer on every step; `mlx_lm` rotates with `offset` before
-        // `update_and_fetch` for the same reason, and a trimmed sliding cache keeps the rotation
-        // its surviving tokens already carry, which is the same value re-rotating them would give.
-        q = try layer.rotary.rotate(q, positions: positions)
-        k = try layer.rotary.rotate(k, positions: positions)
+        let qkv = layer.qkv.matmul(x).reshaped([length, qDim + 2 * kvDim])
+        // The q/k norm and rotation happen in one kernel on the new tokens before they join the
+        // cache. A cached key keeps the rotation it was written with, so a decode step touches one
+        // token per layer instead of re-rotating every cached key on every step; a trimmed sliding
+        // cache keeps the rotation its surviving tokens already carry.
+        let rotated = layer.qkNorm(qkv, offset: offset)
+        let q = rotated.q.reshaped([1, length, heads, headDim]).transposed(0, 2, 1, 3)
+        var k = rotated.k.reshaped([1, length, kvHeads, headDim]).transposed(0, 2, 1, 3)
+        var v = rotated.v.reshaped([1, length, kvHeads, headDim]).transposed(0, 2, 1, 3)
 
         if let cache = caches[index] {
             k = concatenated([cache.keys, k], axis: 2)
@@ -299,6 +296,9 @@ public final class PlamoModel {
     /// output is the same as a sync per token.
     public func generate(prompt: [Int32], maxTokens: Int, stopIDs: Set<Int32>) throws -> [Int32] {
         resetCache()
+        // The request's KV arrays go back as soon as the answer is read: nothing reuses them, and
+        // they are the largest arrays a request leaves behind.
+        defer { resetCache() }
         var logits = try self.logits(ids: prompt)
         var produced = [Int32]()
         produced.reserveCapacity(maxTokens)
