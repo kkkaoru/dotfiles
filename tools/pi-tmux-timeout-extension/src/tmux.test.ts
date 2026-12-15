@@ -107,6 +107,34 @@ it("rewrites matching bash calls and preserves the counter for skipped calls", (
   runtime.clear();
 });
 
+it("caps unbounded foreground bash calls at thirty seconds while keeping explicit short budgets", () => {
+  const runtime = new TmuxRuntime({
+    onComplete: (): void => undefined,
+  });
+  const shortInput: { command: string; timeout?: number } = { command: "bun test", timeout: 29 };
+  const unboundedInput: { command: string; timeout?: number } = {
+    command: "python custom-workflow.py",
+  };
+  const explicitTmuxInput: { command: string; timeout?: number } = {
+    command: "tmux new-session -d -s existing 'gh run watch 1'",
+    timeout: 300,
+  };
+  const unboundedTmuxInput: { command: string; timeout?: number } = {
+    command: "tmux ls",
+  };
+
+  expect(runtime.rewriteLongBash(shortInput)).toBeUndefined();
+  expect(shortInput.timeout).toBe(29);
+  expect(runtime.rewriteLongBash(unboundedInput)).toBeUndefined();
+  expect(unboundedInput.timeout).toBe(30);
+  expect(unboundedInput.command).toBe("python custom-workflow.py");
+  expect(runtime.rewriteLongBash(explicitTmuxInput)).toBeUndefined();
+  expect(explicitTmuxInput.timeout).toBe(300);
+  expect(runtime.rewriteLongBash(unboundedTmuxInput)).toBeUndefined();
+  expect(unboundedTmuxInput.timeout).toBe(30);
+  runtime.clear();
+});
+
 it("publishes active launches and removes them on completion", () => {
   const activeSnapshots: string[][] = [];
   const completionSignals: (() => void)[] = [];

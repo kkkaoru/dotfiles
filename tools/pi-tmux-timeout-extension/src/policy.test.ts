@@ -50,6 +50,23 @@ it("detaches potentially blocking Pi commands without a foreground budget", () =
   expect(shouldDetachBash({ command: "command -v actionlint && actionlint workflow.yml" })).toBe(
     true,
   );
+  expect(
+    shouldDetachBash({
+      command:
+        'cd /repo && { echo "== grep"; grep -rn "a\\|b" --include="*.py" . 2>/dev/null | head -30; }',
+    }),
+  ).toBe(true);
+  expect(shouldDetachBash({ command: "grep --recursive foo .." })).toBe(true);
+  expect(shouldDetachBash({ command: "egrep -R foo /" })).toBe(true);
+  expect(
+    shouldDetachBash({
+      command: "cd /repo && PYTHONPATH=src timeout 180 .venv/bin/python -m replay.disk_relief",
+    }),
+  ).toBe(true);
+  expect(shouldDetachBash({ command: "gtimeout -k 5s 2m python scan.py" })).toBe(true);
+  expect(shouldDetachBash({ command: "timeout 30s ./work.sh" })).toBe(true);
+  expect(shouldDetachBash({ command: "timeout --kill-after=5s 1h ./work.sh" })).toBe(true);
+  expect(shouldDetachBash({ command: "timeout 1d ./work.sh" })).toBe(true);
 });
 
 it("keeps bounded or ordinary local Pi commands in the foreground", () => {
@@ -58,6 +75,14 @@ it("keeps bounded or ordinary local Pi commands in the foreground", () => {
   expect(shouldDetachBash({ command: "git status --short" })).toBe(false);
   expect(shouldDetachBash({ command: "echo ok && git status --short" })).toBe(false);
   expect(shouldDetachBash({ command: "rg -n TODO src", timeout: 20 })).toBe(false);
+  expect(shouldDetachBash({ command: "grep -rn TODO src/replay" })).toBe(false);
+  expect(shouldDetachBash({ command: 'grep -rn "foo . bar" src/replay' })).toBe(false);
+  expect(shouldDetachBash({ command: "grep -n TODO ." })).toBe(false);
+  expect(shouldDetachBash({ command: 'echo "grep -rn TODO ."' })).toBe(false);
+  expect(shouldDetachBash({ command: "timeout 25 .venv/bin/python -m replay.disk_budget" })).toBe(
+    false,
+  );
+  expect(shouldDetachBash({ command: "echo timeout 180" })).toBe(false);
   expect(shouldDetachBash({ command: "python custom-workflow.py" })).toBe(false);
   expect(shouldDetachBash({ command: "tmux new-session -d 'bun run check'", timeout: 300 })).toBe(
     false,

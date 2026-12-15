@@ -40,16 +40,19 @@ an unpublished experimental plugin entry point. Run `bun install` here after upd
   that namespace. Session names are `pi-tmux-<namespace>-<counter>`, so different Pi sessions neither
   share names nor subscribe to each other's completion channels.
 - Automatically rewrites `bash` tool calls with a timeout of at least 30 seconds.
-- Also rewrites duration-uncertain commands without an explicit foreground budget: known watchers;
-  package, language, and workflow validation; builds and installs; deploy, container, infrastructure,
-  database, data, and training work; network commands; broad repository inspections; and unknown
-  custom commands. This catches commands such as `actionlint; git diff --stat` even when the agent
-  omits `timeout`.
+- Also rewrites known-blocking commands without an explicit foreground budget: watchers; package,
+  language, and workflow validation; builds, media jobs, and installs; deploy, container,
+  infrastructure, database, data, and training work; network commands; broad repository inspections
+  (`du -`, `find`, and recursive `grep` over `.`, `..`, or `/`); and shell-level `timeout`/`gtimeout`
+  invocations of at least 30 seconds. This catches commands such as `actionlint; git diff --stat`
+  even when the agent omits `timeout`.
 - Treats an explicit timeout below 30 seconds as a foreground budget, even for a normally risky
-  command. Without a timeout, only an allowlist of confidently short local commands such as `pwd`,
-  `echo`, and `git status` remains in foreground. Commands that already invoke tmux stay unchanged.
-  The tool guidance tells agents to prefer `tmux_exec` whenever duration is uncertain and to reserve
-  foreground Bash for bounded local work.
+  command. Ordinary local commands without a timeout remain in the foreground and receive a default
+  30-second foreground timeout cap so an unexpectedly slow or hung command cannot stall Pi or block
+  queued steering messages indefinitely. Commands that already invoke tmux stay in the foreground
+  (preserving any explicit timeout and capping omitted timeouts at 30 seconds). The tool guidance
+  tells agents to prefer `tmux_exec` whenever duration is uncertain and to reserve foreground Bash
+  for bounded local work.
 - Stores combined stdout/stderr in `output.log` and the numeric exit code in `exit-status` under the
   system temporary directory.
 - Returns the tmux session name and both file paths immediately so pi remains available for input.

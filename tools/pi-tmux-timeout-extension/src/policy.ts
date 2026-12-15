@@ -1,6 +1,7 @@
 // This TypeScript file is executed with Bun.
 
 const PI_LONG_RUNNING_TIMEOUT_SECONDS = 30;
+export const PI_FOREGROUND_TIMEOUT_SECONDS = 30;
 const CLAUDE_LONG_RUNNING_TIMEOUT_MILLISECONDS = 30_000;
 export const CLAUDEX_BACKGROUND_BASH_GUIDANCE =
   "Prefer run_in_background=true for any Bash command that may block, has uncertain duration, accesses external services, or performs tests, builds, deploys, containers, database/data work, or broad repository inspection. Use foreground Bash only for bounded local commands confidently expected to finish within 30 seconds, and give intentionally foregrounded external or otherwise risky commands an explicit timeout below 30 seconds. Claude Code will return a task ID and output path, accept user input while background work runs, and deliver a completion notification. End the launch turn promptly and do not poll on a timer.";
@@ -19,6 +20,18 @@ const BROAD_INSPECTION_COMMAND = /\b(?:du\s+-|find\s+[^;&|]*)/iu;
 const BUILD_WORK_COMMAND =
   /\b(?:bunx|cmake|dotnet|ffmpeg|ffprobe|gradle|just|make|mvn|ninja|npx|yt-dlp)\b/iu;
 const TMUX_COMMAND = /(?:^|\s)tmux(?:\s|$)/iu;
+const SHELL_QUOTED_TEXT = /'[^']*'|"(?:\\.|[^"\\])*"/gu;
+const SHELL_SEGMENT_SEPARATOR = /[;&|\n]+/u;
+const SHELL_TIMEOUT_SEGMENT =
+  /^\s*(?:\{\s*)*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*g?timeout\b(?:\s+(?:(?:--kill-after|--signal|-[ks])\s+\S+|-\S+))*\s+(\d+(?:\.\d+)?)([smhd])?\b/iu;
+const SHELL_GREP_SEGMENT = /^\s*(?:\{\s*)*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:e|f)?grep\b/iu;
+const RECURSIVE_GREP_FLAG = /\s(?:-[a-zA-Z]*[rR][a-zA-Z]*\b|--recursive\b)/u;
+const BROAD_GREP_TARGET = /\s(?:\.|\.\.|\/)(?:\s|$|\d?>|\})/u;
+const DURATION_UNIT_SECONDS: ReadonlyMap<string, number> = new Map<string, number>([
+  ["m", 60],
+  ["h", 3600],
+  ["d", 86_400],
+]);
 const POTENTIALLY_BLOCKING_COMMANDS = [
   LONG_RUNNING_COMMAND,
   PACKAGE_WORK_COMMAND,
@@ -47,8 +60,36 @@ function isEligibleCommand(command: string): boolean {
   return !TMUX_COMMAND.test(command);
 }
 
+function shellSegments(command: string): readonly string[] {
+  return command.replace(SHELL_QUOTED_TEXT, '""').split(SHELL_SEGMENT_SEPARATOR);
+}
+
+function hasLongShellTimeoutSegment(segment: string): boolean {
+  const match = SHELL_TIMEOUT_SEGMENT.exec(segment);
+  if (match?.[1] === undefined) {
+    return false;
+  }
+  const multiplier: number =
+    match[2] === undefined ? 1 : (DURATION_UNIT_SECONDS.get(match[2].toLowerCase()) ?? 1);
+  return Number(match[1]) * multiplier >= PI_LONG_RUNNING_TIMEOUT_SECONDS;
+}
+
+function hasBroadRecursiveGrepSegment(segment: string): boolean {
+  return (
+    SHELL_GREP_SEGMENT.test(segment) &&
+    RECURSIVE_GREP_FLAG.test(segment) &&
+    BROAD_GREP_TARGET.test(segment)
+  );
+}
+
 function isPotentiallyBlocking(command: string): boolean {
-  return POTENTIALLY_BLOCKING_COMMANDS.some((pattern: RegExp): boolean => pattern.test(command));
+  if (POTENTIALLY_BLOCKING_COMMANDS.some((pattern: RegExp): boolean => pattern.test(command))) {
+    return true;
+  }
+  return shellSegments(command).some(
+    (segment: string): boolean =>
+      hasLongShellTimeoutSegment(segment) || hasBroadRecursiveGrepSegment(segment),
+  );
 }
 
 function shouldRunInBackground(input: MutableBashInput, longRunningTimeout: number): boolean {

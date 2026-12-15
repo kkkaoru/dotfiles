@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { cappedLogCommand, MAX_LOG_BYTES, shellLoopWarnings, shellQuote } from "./log-cap.ts";
 import { LAUNCH_METADATA_FILENAME, serializeLaunchMetadata } from "./persistence.ts";
-import { type MutableBashInput, shouldDetachBash } from "./policy.ts";
+import {
+  type MutableBashInput,
+  PI_FOREGROUND_TIMEOUT_SECONDS,
+  shouldDetachBash,
+} from "./policy.ts";
 import {
   type Completion,
   type CompletionEvents,
@@ -194,6 +198,8 @@ export class TmuxRuntime {
 
   rewriteLongBash(input: MutableBashInput): TmuxLaunch | undefined {
     if (!shouldDetachBash(input)) {
+      // Bound uncategorized foreground commands so Pi's steering queue never stalls indefinitely.
+      input.timeout ??= PI_FOREGROUND_TIMEOUT_SECONDS;
       return undefined;
     }
     const launch: TmuxLaunch = this.createLaunch(

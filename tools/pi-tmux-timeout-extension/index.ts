@@ -152,12 +152,11 @@ class AutomaticTmuxRewriter {
     }
     assertNotDelayFirst(extracted.input.command);
     const launch: TmuxLaunch | undefined = this.#runtime.rewriteLongBash(extracted.input);
-    if (launch === undefined) {
-      return;
+    if (launch !== undefined) {
+      await host.prepareLaunch?.(launch);
+      this.#pending.set(toolCallId, launch);
     }
-    await host.prepareLaunch?.(launch);
     Object.assign(extracted.target, extracted.input);
-    this.#pending.set(toolCallId, launch);
   }
 
   toolResult(event: unknown): void {
