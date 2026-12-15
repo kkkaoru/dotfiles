@@ -15,6 +15,7 @@ import {
   installGracefulReload,
   installLargeSessionStatusRenderThrottle,
   installLatestCompactionEventEntry,
+  installUserPromptPriority,
 } from "./pi-compaction-singleflight.mjs";
 
 test("reload aborts a running response instead of asking the user to wait", async () => {
@@ -704,4 +705,261 @@ test("skips extension UI dedupe when either Pi method is unavailable", () => {
   }
 
   assert.equal(installExtensionUiRenderDedupe(InteractiveMode), "not-needed");
+});
+
+function createPriorityHarness() {
+  const events = [];
+  class FakeSession {
+    _steeringMessages = [];
+    _followUpMessages = [];
+    _isAgentRunActive = false;
+    _agentRunAbortRequested = false;
+    _isBeforeSettle = false;
+    _abortDuringBeforeSettle = false;
+    _extensionRunner = {
+      getCommand: (name) => (name === "reload" ? { name } : undefined),
+    };
+    isCompacting = false;
+    isRetrying = false;
+    idleWait = undefined;
+    compactionWait = undefined;
+    onSettled = undefined;
+    agent = {
+      abort: () => {
+        events.push("agent.abort");
+        this._isAgentRunActive = false;
+        this.idleWait?.resolve();
+      },
+    };
+
+    get isStreaming() {
+      return this._isAgentRunActive;
+    }
+
+    _emitQueueUpdate() {
+      events.push(`queue:${this._steeringMessages.join(",")}`);
+    }
+
+    abortRetry() {
+      if (this.isRetrying) {
+        events.push("abortRetry");
+        this.isRetrying = false;
+      }
+    }
+
+    abortCompaction() {
+      if (this.isCompacting) {
+        events.push("abortCompaction");
+        this.isCompacting = false;
+        this.compactionWait?.resolve();
+        this.idleWait?.resolve();
+      }
+    }
+
+    abortBranchSummary() {}
+
+    async waitForIdle() {
+      if (!this.isStreaming && !this.isCompacting) return;
+      this.idleWait ??= Promise.withResolvers();
+      await this.idleWait.promise;
+    }
+
+    async _runAutoCompaction(reason) {
+      events.push(`autoCompact:${reason}`);
+      this.isCompacting = true;
+      this.compactionWait = Promise.withResolvers();
+      await this.compactionWait.promise;
+      this.isCompacting = false;
+      this.idleWait?.resolve();
+      return true;
+    }
+
+    async compact() {
+      events.push("manualCompact");
+      this.isCompacting = true;
+      this.compactionWait = Promise.withResolvers();
+      await this.compactionWait.promise;
+      this.isCompacting = false;
+      this.idleWait?.resolve();
+    }
+
+    async _runBeforeSettleBoundary() {
+      events.push("beforeSettle");
+      return true;
+    }
+
+    async _emitAgentSettled() {
+      events.push("agent_settled");
+      await this.onSettled?.();
+    }
+
+    clearQueue() {
+      const result = {
+        steering: [...this._steeringMessages],
+        followUp: [...this._followUpMessages],
+      };
+      this._steeringMessages = [];
+      this._followUpMessages = [];
+      return result;
+    }
+
+    dispose() {
+      events.push("dispose");
+    }
+
+    async steer(text) {
+      events.push(`originalSteer:${text}`);
+      return "queued";
+    }
+
+    async prompt(text, options) {
+      events.push(`prompt:${options?.source ?? "interactive"}:${options?.streamingBehavior ?? "direct"}:${text}`);
+      if (this.isStreaming && options?.streamingBehavior === "followUp") {
+        this._followUpMessages.push(text);
+        return;
+      }
+      if (
+        options?.source !== "extension" &&
+        options?.streamingBehavior === undefined &&
+        !text.startsWith("/")
+      ) {
+        await this._runAutoCompaction("threshold");
+      }
+      await this._emitAgentSettled();
+    }
+  }
+
+  class FakeInteractiveMode {
+    compactionQueuedMessages = [];
+    editor = {
+      history: [],
+      text: "",
+      addToHistory(text) {
+        this.history.push(text);
+      },
+      setText(text) {
+        this.text = text;
+      },
+    };
+    ui = { requestRender() {} };
+    constructor(session) {
+      this.session = session;
+    }
+    updatePendingMessagesDisplay() {}
+    queueCompactionMessage(text, mode) {
+      events.push(`queueCompaction:${mode}:${text}`);
+      this.compactionQueuedMessages.push({ text, mode });
+    }
+    async flushCompactionQueue() {
+      events.push("flushCompactionQueue");
+      const items = this.compactionQueuedMessages.splice(0);
+      for (const item of items) {
+        await this.session.prompt(item.text, { streamingBehavior: item.mode });
+      }
+    }
+  }
+
+  return { FakeInteractiveMode, FakeSession, events };
+}
+
+test("user steer preempts a running turn, blocks extension follow-ups, and replays them after", async () => {
+  const { FakeInteractiveMode, FakeSession, events } = createPriorityHarness();
+  assert.equal(installUserPromptPriority(FakeSession, FakeInteractiveMode), "installed");
+  assert.equal(installUserPromptPriority(FakeSession, FakeInteractiveMode), "already-installed");
+
+  const session = new FakeSession();
+  session._isAgentRunActive = true;
+  session.idleWait = Promise.withResolvers();
+  let settledTriggered = false;
+  session.onSettled = async () => {
+    if (settledTriggered) return;
+    settledTriggered = true;
+    // Simulate tmux/loop extension firing a followUp as soon as the aborted run settles.
+    await session.prompt("tmux completion batch", {
+      deliverAs: "followUp",
+      source: "extension",
+      streamingBehavior: "followUp",
+    });
+  };
+
+  // Trigger preemption while a tool/stream is active, plus a second rapid user message.
+  await session.prompt("check subtitles now", { streamingBehavior: "steer" });
+  await session.prompt("also check youtube delivery", { streamingBehavior: "steer" });
+  // Simulate the aborted run reaching _emitAgentSettled while preemption is armed.
+  await session._emitAgentSettled();
+
+  await new Promise((resolve) => setTimeout(resolve, 40));
+
+  const userPromptIndex = events.indexOf(
+    "prompt:interactive:direct:check subtitles now\n\nalso check youtube delivery",
+  );
+  const extPromptIndex = events.indexOf("prompt:extension:followUp:tmux completion batch");
+  assert.notEqual(userPromptIndex, -1);
+  assert.notEqual(extPromptIndex, -1);
+  assert.ok(userPromptIndex < extPromptIndex, `expected user before extension: ${events.join(" -> ")}`);
+  assert.ok(events.includes("agent.abort"));
+  assert.deepEqual(session._steeringMessages, []);
+  // Threshold compaction was skipped on the preempted user turn so it did not stall the prompt.
+  assert.equal(events.includes("autoCompact:threshold"), false);
+});
+
+test("user steer aborts threshold compaction and retry sleep, while overflow compaction still completes first", async () => {
+  const { FakeInteractiveMode, FakeSession, events } = createPriorityHarness();
+  installUserPromptPriority(FakeSession, FakeInteractiveMode);
+
+  const session = new FakeSession();
+  const mode = new FakeInteractiveMode(session);
+
+  // 1. Threshold compaction is immediately aborted when the user submits via Enter (steer).
+  const thresholdRun = session._runAutoCompaction("threshold");
+  session.isRetrying = true;
+  mode.queueCompactionMessage("urgent user instruction", "steer");
+  await thresholdRun;
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.ok(events.includes("abortCompaction"));
+  assert.ok(events.includes("abortRetry"));
+  assert.ok(events.includes("prompt:interactive:direct:urgent user instruction"));
+
+  // 2. Overflow compaction is NOT aborted, but extensions stay deferred until the user runs.
+  events.length = 0;
+  const overflowRun = session._runAutoCompaction("overflow");
+  mode.queueCompactionMessage("after overflow", "steer");
+  await session.prompt("loop tick", { source: "extension", streamingBehavior: "followUp" });
+  assert.equal(events.includes("abortCompaction"), false);
+  assert.equal(events.includes("prompt:extension:followUp:loop tick"), false);
+  session.compactionWait.resolve();
+  await overflowRun;
+  await mode.flushCompactionQueue();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  const userIdx = events.indexOf("prompt:interactive:steer:after overflow");
+  const extIdx = events.indexOf("prompt:extension:followUp:loop tick");
+  assert.ok(userIdx !== -1 && extIdx !== -1 && userIdx < extIdx);
+});
+
+test("keeps slash commands direct, honors Alt+Enter followUp without aborting, and blocks beforeSettle", async () => {
+  const { FakeInteractiveMode, FakeSession, events } = createPriorityHarness();
+  installUserPromptPriority(FakeSession, FakeInteractiveMode);
+
+  const session = new FakeSession();
+  session._isAgentRunActive = true;
+  await session.prompt("/reload");
+  assert.ok(events.includes("prompt:interactive:direct:/reload"));
+  assert.equal(events.includes("agent.abort"), false);
+
+  // Alt+Enter followUp queues without aborting active run, but still blocks before_settle & extensions.
+  await session.prompt("do this next", { streamingBehavior: "followUp" });
+  assert.equal(events.includes("agent.abort"), false);
+  assert.equal(await session._runBeforeSettleBoundary(), false);
+  await session.prompt("background notice", { source: "extension", streamingBehavior: "followUp" });
+  assert.equal(events.includes("prompt:extension:followUp:background notice"), false);
+
+  // Direct steer() while streaming also triggers immediate preemption.
+  await session.steer("interrupt via steer");
+  assert.ok(events.includes("agent.abort"));
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.ok(events.includes("prompt:interactive:direct:interrupt via steer"));
+  assert.ok(events.includes("prompt:extension:followUp:background notice"));
+
+  class MinimalSession {}
+  assert.equal(installUserPromptPriority(MinimalSession), "not-needed");
 });

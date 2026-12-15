@@ -7,6 +7,9 @@ import { pathToFileURL } from "node:url";
 const PATCH_MARKER = Symbol.for("kkkaoru.pi.compaction-singleflight");
 const STATUS_RENDER_PATCH_MARKER = Symbol.for("kkkaoru.pi.large-session-status-render-throttle");
 const EXTENSION_UI_DEDUPE_PATCH_MARKER = Symbol.for("kkkaoru.pi.extension-ui-render-dedupe");
+const USER_PROMPT_PRIORITY_PATCH_MARKER = Symbol.for("kkkaoru.pi.user-prompt-priority");
+const USER_COMPACTION_QUEUE_PATCH_MARKER = Symbol.for("kkkaoru.pi.user-compaction-queue-priority");
+const ORIGINAL_SESSION_PROMPT_SYMBOL = Symbol.for("kkkaoru.pi.original-session-prompt");
 const FOOTER_RENDER_CACHE_PATCH_MARKER = Symbol.for("kkkaoru.pi.footer-render-cache");
 const COMPACTION_PREPARATION_PATCH_MARKER = Symbol.for(
   "kkkaoru.pi.compaction-preparation-reliability",
@@ -17,6 +20,9 @@ const COMPACT_COMMAND_PATCH_MARKER = Symbol.for("kkkaoru.pi.compact-command-visi
 const ACTIVE_COMPACTIONS = new WeakSet();
 const AUTO_COMPACTIONS_VISIBLE_TO_CORE = new WeakSet();
 const FOOTER_RENDER_CACHE = new WeakMap();
+const USER_PRIORITY_STATE = new WeakMap();
+const PREEMPTION_IDLE_TIMEOUT_MS = 10_000;
+const PREEMPTION_POLL_INTERVAL_MS = 20;
 const AUTO_CONTROLLER_ACCESS = "this._autoCompactionAbortController.signal";
 const MANUAL_CONTROLLER_ACCESS = "this._compactionAbortController.signal";
 const ALREADY_RUNNING_MESSAGE =
@@ -673,6 +679,485 @@ export function installExtensionUiRenderDedupe(InteractiveMode) {
   return "installed";
 }
 
+function getUserPriorityState(session) {
+  let state = USER_PRIORITY_STATE.get(session);
+  if (state === undefined) {
+    state = {
+      activeCompactionReason: undefined,
+      deferredExtensions: [],
+      deferredUserPrompts: [],
+      disposed: false,
+      extensionFlushScheduled: false,
+      pendingCompactionUserCount: 0,
+      pendingUserFollowUpCount: 0,
+      preempting: false,
+      preemptionPromise: undefined,
+      skipThresholdCompaction: false,
+      userRunDepth: 0,
+    };
+    USER_PRIORITY_STATE.set(session, state);
+  }
+  return state;
+}
+
+function isExtensionSlashCommand(session, text, options) {
+  if ((options?.expandPromptTemplates ?? true) === false) return false;
+  if (typeof text !== "string" || !text.startsWith("/")) return false;
+  const spaceIndex = text.indexOf(" ");
+  const commandName = spaceIndex === -1 ? text.slice(1) : text.slice(1, spaceIndex);
+  return Boolean(session._extensionRunner?.getCommand?.(commandName));
+}
+
+function hasUserPriority(session, state) {
+  return (
+    state.preempting ||
+    state.userRunDepth > 0 ||
+    state.deferredUserPrompts.length > 0 ||
+    state.pendingCompactionUserCount > 0 ||
+    state.pendingUserFollowUpCount > 0 ||
+    (Array.isArray(session._steeringMessages) && session._steeringMessages.length > 0)
+  );
+}
+
+function addTemporarySteeringText(session, text) {
+  if (!Array.isArray(session._steeringMessages)) return;
+  session._steeringMessages.push(text);
+  session._emitQueueUpdate?.();
+}
+
+function removeTemporarySteeringTexts(session, batch) {
+  if (!Array.isArray(session._steeringMessages) || batch.length === 0) return;
+  let removed = false;
+  for (const item of batch) {
+    const index = session._steeringMessages.indexOf(item.text);
+    if (index !== -1) {
+      session._steeringMessages.splice(index, 1);
+      removed = true;
+    }
+  }
+  if (removed) {
+    session._emitQueueUpdate?.();
+  }
+}
+
+function combineUserPromptBatch(batch) {
+  const combinedText = batch.map((entry) => entry.text).join("\n\n");
+  const combinedImages = [];
+  for (const entry of batch) {
+    if (Array.isArray(entry.options?.images)) {
+      combinedImages.push(...entry.options.images);
+    }
+  }
+  const lastOptions = batch[batch.length - 1]?.options;
+  const mergedOptions = {
+    ...(lastOptions ?? {}),
+    streamingBehavior: undefined,
+    ...(combinedImages.length > 0 ? { images: combinedImages } : {}),
+  };
+  return { text: combinedText, options: mergedOptions };
+}
+
+function abortActiveWorkForUser(session, state) {
+  if (session._isAgentRunActive) {
+    session._agentRunAbortRequested = true;
+  }
+  if (session._isBeforeSettle) {
+    session._abortDuringBeforeSettle = true;
+  }
+  session.abortRetry?.();
+  if (session.isCompacting === true && state.activeCompactionReason !== "overflow") {
+    state.skipThresholdCompaction = true;
+    session.abortCompaction?.();
+  }
+  session.abortBranchSummary?.();
+  session.agent?.abort?.();
+}
+
+async function waitForUnderlyingIdle(session) {
+  const deadline = Date.now() + PREEMPTION_IDLE_TIMEOUT_MS;
+  if (typeof session.waitForIdle === "function") {
+    let timer;
+    try {
+      await Promise.race([
+        session.waitForIdle(),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, PREEMPTION_IDLE_TIMEOUT_MS);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+  while (
+    Date.now() < deadline &&
+    (session.isStreaming === true || session.isCompacting === true || session.isRetrying === true)
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, PREEMPTION_POLL_INTERVAL_MS));
+  }
+}
+
+function reportUserPriorityError(label, error) {
+  const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
+  console.error(`Pi user prompt priority (${label}) failed: ${message}`);
+}
+
+function scheduleDeferredExtensionFlush(session, state, originalPrompt) {
+  if (
+    state.disposed ||
+    state.extensionFlushScheduled ||
+    state.deferredExtensions.length === 0 ||
+    hasUserPriority(session, state)
+  ) {
+    return;
+  }
+  state.extensionFlushScheduled = true;
+  setImmediate(async () => {
+    state.extensionFlushScheduled = false;
+    while (
+      !state.disposed &&
+      state.deferredExtensions.length > 0 &&
+      !hasUserPriority(session, state)
+    ) {
+      const next = state.deferredExtensions.shift();
+      try {
+        await originalPrompt.call(session, next.text, next.options);
+      } catch (error) {
+        reportUserPriorityError("deferred extension prompt", error);
+      }
+    }
+  });
+}
+
+function startPreemptedUserDrain(session, state, originalPrompt) {
+  const run = (async () => {
+    try {
+      await waitForUnderlyingIdle(session);
+      while (!state.disposed && state.deferredUserPrompts.length > 0) {
+        const batch = state.deferredUserPrompts.splice(0);
+        removeTemporarySteeringTexts(session, batch);
+        const combined = combineUserPromptBatch(batch);
+        state.userRunDepth += 1;
+        state.preempting = false;
+        try {
+          await originalPrompt.call(session, combined.text, combined.options);
+        } catch (error) {
+          reportUserPriorityError("preempted user prompt", error);
+        } finally {
+          state.skipThresholdCompaction = false;
+          state.userRunDepth -= 1;
+        }
+        if (state.preempting) {
+          return;
+        }
+      }
+    } finally {
+      if (state.deferredUserPrompts.length === 0) {
+        state.preempting = false;
+      }
+      if (state.preemptionPromise === run) {
+        state.preemptionPromise = undefined;
+      }
+      if (!state.preempting && !session.isStreaming && !session.isCompacting) {
+        scheduleDeferredExtensionFlush(session, state, originalPrompt);
+      }
+    }
+  })();
+  state.preemptionPromise = run;
+  return run;
+}
+
+/** Keep user instructions strictly ahead of in-flight work and automated extension wakeups:
+ *  - Interactive steer/submit immediately preempts running LLM streams, foreground tools, retry
+ *    backoffs, and non-overflow compactions so the user's instruction is read right away.
+ *  - Automated extension prompts (`source: "extension"`, such as tmux/loop/goal follow-ups) never
+ *    cut in front of pending user instructions and replay once the user's turn settles. */
+export function installUserPromptPriority(AgentSession, InteractiveMode) {
+  const sessionPrototype = AgentSession?.prototype;
+  if (sessionPrototype === undefined) {
+    return "not-needed";
+  }
+  const modePrototype = InteractiveMode?.prototype;
+  if (
+    sessionPrototype[USER_PROMPT_PRIORITY_PATCH_MARKER] === true &&
+    (modePrototype === undefined || modePrototype[USER_COMPACTION_QUEUE_PATCH_MARKER] === true)
+  ) {
+    return "already-installed";
+  }
+  if (sessionPrototype[USER_PROMPT_PRIORITY_PATCH_MARKER] !== true) {
+    const promptDescriptor = Object.getOwnPropertyDescriptor(sessionPrototype, "prompt");
+    if (promptDescriptor === undefined || typeof promptDescriptor.value !== "function") {
+      return "not-needed";
+    }
+    const originalPrompt = promptDescriptor.value;
+    Object.defineProperty(sessionPrototype, ORIGINAL_SESSION_PROMPT_SYMBOL, {
+      value: originalPrompt,
+    });
+
+    const autoCompactDescriptor = Object.getOwnPropertyDescriptor(
+      sessionPrototype,
+      "_runAutoCompaction",
+    );
+    if (autoCompactDescriptor && typeof autoCompactDescriptor.value === "function") {
+      const originalAutoCompact = autoCompactDescriptor.value;
+      Object.defineProperty(sessionPrototype, "_runAutoCompaction", {
+        ...autoCompactDescriptor,
+        async value(reason, ...rest) {
+          const state = getUserPriorityState(this);
+          if (reason === "threshold" && state.skipThresholdCompaction) {
+            state.skipThresholdCompaction = false;
+            return false;
+          }
+          state.activeCompactionReason = reason;
+          try {
+            return await originalAutoCompact.call(this, reason, ...rest);
+          } finally {
+            if (state.activeCompactionReason === reason) {
+              state.activeCompactionReason = undefined;
+            }
+          }
+        },
+      });
+    }
+
+    const manualCompactDescriptor = Object.getOwnPropertyDescriptor(sessionPrototype, "compact");
+    if (manualCompactDescriptor && typeof manualCompactDescriptor.value === "function") {
+      const originalManualCompact = manualCompactDescriptor.value;
+      Object.defineProperty(sessionPrototype, "compact", {
+        ...manualCompactDescriptor,
+        async value(...args) {
+          const state = getUserPriorityState(this);
+          state.activeCompactionReason = "manual";
+          try {
+            return await originalManualCompact.apply(this, args);
+          } finally {
+            if (state.activeCompactionReason === "manual") {
+              state.activeCompactionReason = undefined;
+            }
+          }
+        },
+      });
+    }
+
+    const beforeSettleDescriptor = Object.getOwnPropertyDescriptor(
+      sessionPrototype,
+      "_runBeforeSettleBoundary",
+    );
+    if (beforeSettleDescriptor && typeof beforeSettleDescriptor.value === "function") {
+      const originalBeforeSettle = beforeSettleDescriptor.value;
+      Object.defineProperty(sessionPrototype, "_runBeforeSettleBoundary", {
+        ...beforeSettleDescriptor,
+        async value(...args) {
+          const state = getUserPriorityState(this);
+          if (hasUserPriority(this, state)) {
+            return false;
+          }
+          return originalBeforeSettle.apply(this, args);
+        },
+      });
+    }
+
+    const emitSettledDescriptor = Object.getOwnPropertyDescriptor(
+      sessionPrototype,
+      "_emitAgentSettled",
+    );
+    if (emitSettledDescriptor && typeof emitSettledDescriptor.value === "function") {
+      const originalEmitSettled = emitSettledDescriptor.value;
+      Object.defineProperty(sessionPrototype, "_emitAgentSettled", {
+        ...emitSettledDescriptor,
+        async value(...args) {
+          const state = getUserPriorityState(this);
+          state.pendingUserFollowUpCount = 0;
+          const result = await originalEmitSettled.apply(this, args);
+          if (!hasUserPriority(this, state) && !this.isStreaming && !this.isCompacting) {
+            scheduleDeferredExtensionFlush(this, state, originalPrompt);
+          }
+          return result;
+        },
+      });
+    }
+
+    const clearQueueDescriptor = Object.getOwnPropertyDescriptor(sessionPrototype, "clearQueue");
+    if (clearQueueDescriptor && typeof clearQueueDescriptor.value === "function") {
+      const originalClearQueue = clearQueueDescriptor.value;
+      Object.defineProperty(sessionPrototype, "clearQueue", {
+        ...clearQueueDescriptor,
+        value(...args) {
+          const state = getUserPriorityState(this);
+          const result = originalClearQueue.apply(this, args);
+          state.deferredUserPrompts = [];
+          state.pendingUserFollowUpCount = 0;
+          state.pendingCompactionUserCount = 0;
+          return result;
+        },
+      });
+    }
+
+    const disposeDescriptor = Object.getOwnPropertyDescriptor(sessionPrototype, "dispose");
+    if (disposeDescriptor && typeof disposeDescriptor.value === "function") {
+      const originalDispose = disposeDescriptor.value;
+      Object.defineProperty(sessionPrototype, "dispose", {
+        ...disposeDescriptor,
+        value(...args) {
+          const state = getUserPriorityState(this);
+          state.disposed = true;
+          state.preempting = false;
+          state.deferredUserPrompts = [];
+          state.deferredExtensions = [];
+          state.pendingUserFollowUpCount = 0;
+          state.pendingCompactionUserCount = 0;
+          return originalDispose.apply(this, args);
+        },
+      });
+    }
+
+    const steerDescriptor = Object.getOwnPropertyDescriptor(sessionPrototype, "steer");
+    if (steerDescriptor && typeof steerDescriptor.value === "function") {
+      const originalSteer = steerDescriptor.value;
+      Object.defineProperty(sessionPrototype, "steer", {
+        ...steerDescriptor,
+        async value(text, images, options) {
+          if (
+            options?.source !== "extension" &&
+            !isExtensionSlashCommand(this, text, { expandPromptTemplates: true }) &&
+            (this.isStreaming === true ||
+              this.isRetrying === true ||
+              this.isCompacting === true ||
+              getUserPriorityState(this).preempting)
+          ) {
+            await this.prompt(text, {
+              images,
+              source: options?.source ?? "interactive",
+              streamingBehavior: "steer",
+            });
+            return "queued";
+          }
+          return originalSteer.call(this, text, images, options);
+        },
+      });
+    }
+
+    Object.defineProperty(sessionPrototype, "prompt", {
+      ...promptDescriptor,
+      async value(text, options) {
+        if (isExtensionSlashCommand(this, text, options)) {
+          return originalPrompt.call(this, text, options);
+        }
+        const state = getUserPriorityState(this);
+        if (options?.source === "extension") {
+          if (hasUserPriority(this, state)) {
+            state.deferredExtensions.push({ text, options });
+            return undefined;
+          }
+          return originalPrompt.call(this, text, options);
+        }
+        const isFollowUp = options?.streamingBehavior === "followUp";
+        const isBusy =
+          this.isStreaming === true ||
+          this.isRetrying === true ||
+          this.isCompacting === true ||
+          state.preempting;
+        if (isFollowUp && isBusy) {
+          state.pendingUserFollowUpCount += 1;
+          return originalPrompt.call(this, text, options);
+        }
+        if (isBusy) {
+          state.deferredUserPrompts.push({ text, options });
+          addTemporarySteeringText(this, text);
+          if (this.isCompacting === true && state.activeCompactionReason === "overflow") {
+            if (!state.preempting) {
+              state.preempting = true;
+              void startPreemptedUserDrain(this, state, originalPrompt);
+            }
+            return undefined;
+          }
+          state.skipThresholdCompaction = true;
+          if (!state.preempting) {
+            state.preempting = true;
+            abortActiveWorkForUser(this, state);
+            void startPreemptedUserDrain(this, state, originalPrompt);
+          } else {
+            abortActiveWorkForUser(this, state);
+          }
+          return undefined;
+        }
+        state.userRunDepth += 1;
+        try {
+          return await originalPrompt.call(this, text, options);
+        } finally {
+          state.userRunDepth -= 1;
+          if (!hasUserPriority(this, state) && !this.isStreaming && !this.isCompacting) {
+            scheduleDeferredExtensionFlush(this, state, originalPrompt);
+          }
+        }
+      },
+    });
+    Object.defineProperty(sessionPrototype, USER_PROMPT_PRIORITY_PATCH_MARKER, { value: true });
+  }
+
+  if (modePrototype !== undefined && modePrototype[USER_COMPACTION_QUEUE_PATCH_MARKER] !== true) {
+    const queueDescriptor = Object.getOwnPropertyDescriptor(
+      modePrototype,
+      "queueCompactionMessage",
+    );
+    const flushDescriptor = Object.getOwnPropertyDescriptor(modePrototype, "flushCompactionQueue");
+    if (queueDescriptor && typeof queueDescriptor.value === "function") {
+      const originalQueueCompactionMessage = queueDescriptor.value;
+      Object.defineProperty(modePrototype, "queueCompactionMessage", {
+        ...queueDescriptor,
+        value(text, mode) {
+          const session = this.session;
+          const state = session ? getUserPriorityState(session) : undefined;
+          if (
+            mode === "steer" &&
+            session !== undefined &&
+            state !== undefined &&
+            state.activeCompactionReason !== "overflow"
+          ) {
+            this.editor?.addToHistory?.(text);
+            this.editor?.setText?.("");
+            void session.prompt(text, { streamingBehavior: "steer" });
+            this.updatePendingMessagesDisplay?.();
+            this.ui?.requestRender?.();
+            return undefined;
+          }
+          if (state !== undefined) {
+            state.pendingCompactionUserCount += 1;
+          }
+          return originalQueueCompactionMessage.call(this, text, mode);
+        },
+      });
+    }
+    if (flushDescriptor && typeof flushDescriptor.value === "function") {
+      const originalFlushCompactionQueue = flushDescriptor.value;
+      Object.defineProperty(modePrototype, "flushCompactionQueue", {
+        ...flushDescriptor,
+        async value(...args) {
+          const session = this.session;
+          const state = session ? getUserPriorityState(session) : undefined;
+          try {
+            return await originalFlushCompactionQueue.apply(this, args);
+          } finally {
+            if (state !== undefined) {
+              state.pendingCompactionUserCount = 0;
+              const originalPrompt = session?.[ORIGINAL_SESSION_PROMPT_SYMBOL];
+              if (
+                typeof originalPrompt === "function" &&
+                !hasUserPriority(session, state) &&
+                !session.isStreaming &&
+                !session.isCompacting
+              ) {
+                scheduleDeferredExtensionFlush(session, state, originalPrompt);
+              }
+            }
+          }
+        },
+      });
+    }
+    Object.defineProperty(modePrototype, USER_COMPACTION_QUEUE_PATCH_MARKER, { value: true });
+  }
+  return "installed";
+}
+
 const packageRoot = process.env.PI_CODING_AGENT_PACKAGE_ROOT;
 delete process.env.PI_CODING_AGENT_PACKAGE_ROOT;
 if (packageRoot !== undefined) {
@@ -687,4 +1172,5 @@ if (packageRoot !== undefined) {
   installGracefulReload(codingAgent.InteractiveMode);
   installFooterRenderCache(codingAgent.FooterComponent);
   installExtensionUiRenderDedupe(codingAgent.InteractiveMode);
+  installUserPromptPriority(codingAgent.AgentSession, codingAgent.InteractiveMode);
 }
