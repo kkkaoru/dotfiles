@@ -6,6 +6,10 @@
   "defaultModel": "workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1214",
   "defaultThinkingLevel": "medium",
   "steeringMode": "all",
+  "defaultTools": ["+codemode"],
+  "codemode": {
+    "mode": "only"
+  },
   "compaction": {
     "enabled": true,
     "reserveTokens": 65536,
