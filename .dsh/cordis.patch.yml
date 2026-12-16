@@ -52,3 +52,12 @@
 - id: locale
   config:
     preference: ja
+
+# Programmatic tool calling is the deployment default: every profile and every
+# preset without its own root registry presents only `run_code` plus the
+# generated SDK instead of native tool schemas.
+- id: tool-registry-native
+  disabled: true
+
+- id: tool-registry-ptc
+  disabled: false
