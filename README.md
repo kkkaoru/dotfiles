@@ -186,3 +186,24 @@ task reports the pending ids instead; upgrade them yourself in an admin shell:
 ```sh
 winget upgrade Git.Git Oven-sh.Bun
 ```
+
+## my-win PLaMo translate
+
+my-win serves PLaMo 3 Translate 0.8B itself, on its Radeon RX 6900 XT (RDNA 2) through
+llama.cpp's Vulkan backend, so Pi and dsh sessions on that box translate without the Mac.
+`scripts/plamo-win-service.sh` manages the server over SSH; the `PlamoTranslateStart`
+scheduled task runs `scripts/plamo-win-start.ps1` at logon with all layers offloaded
+(`-ngl 99`), flash attention on and six threads for the Ryzen 5 3600's physical cores.
+
+```sh
+./scripts/plamo-win-service.sh install   # copy the launcher, register the task, start it
+./scripts/plamo-win-service.sh status    # /v1/models on port 18555 + the task state
+./scripts/plamo-win-service.sh reload    # updated launcher, restart
+./scripts/plamo-win-service.sh stop
+```
+
+The model (`~/.local/share/plamo-translate/plamo-3-translate-0.8b-Q4_K_M.gguf`) and
+llama.cpp (`~/.local/share/plamo-translate/llama.cpp`, Vulkan build b12360) are installed
+on my-win by `scripts/setup-plamo-translate.sh` from Git Bash. The Vulkan backend reports
+`warp size: 32`, `int dot: 1` and `fp16: 1` on this GPU, and the CPU backend picks the
+AVX2/FMA `haswell` DLL for Zen 2. Log: `~/.local/state/plamo-translate/serve.log`.

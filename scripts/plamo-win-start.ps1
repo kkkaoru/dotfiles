@@ -1,0 +1,34 @@
+param([switch]$InstallTask)
+# Serve my-win's PLaMo 3 Translate from the PlamoTranslateStart scheduled task, so the server owns
+# its lifetime instead of an SSH session. The RX 6900 XT (RDNA 2) runs the Vulkan backend with
+# every layer offloaded and flash attention on (wave32, integer dot product, fp16); 6 threads
+# match the Ryzen 5 3600's physical cores for the CPU-side work.
+$ErrorActionPreference = 'Stop'
+$task = 'PlamoTranslateStart'
+$data = Join-Path $env:USERPROFILE '.local\share\plamo-translate'
+$server = Join-Path $data 'llama.cpp\llama-server.exe'
+$model = Join-Path $data 'plamo-3-translate-0.8b-Q4_K_M.gguf'
+$state = Join-Path $env:USERPROFILE '.local\state\plamo-translate'
+$log = Join-Path $state 'serve.log'
+
+if ($InstallTask) {
+  $script = $MyInvocation.MyCommand.Path
+  $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$script`""
+  $logon = New-ScheduledTaskTrigger -AtLogOn
+  $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew `
+    -ExecutionTimeLimit ([TimeSpan]::Zero) -DontStopIfGoingOnBatteries -AllowStartIfOnBatteries
+  Register-ScheduledTask -TaskName $task -Action $action -Trigger $logon -Settings $settings `
+    -Description 'Serve my-win PLaMo translate on the Radeon GPU (llama.cpp Vulkan, port 18555)' -Force | Out-Null
+  "registered $task"
+  exit 0
+}
+
+New-Item -ItemType Directory -Force -Path $state | Out-Null
+if (-not (Test-Path $server) -or -not (Test-Path $model)) {
+  "$(Get-Date -Format o) missing $server or $model; run scripts/setup-plamo-translate.sh" | Out-File -FilePath $log -Append -Encoding utf8
+  exit 1
+}
+"$(Get-Date -Format o) serving $model" | Out-File -FilePath $log -Append -Encoding utf8
+# cmd.exe appends llama-server's stderr to the log without PowerShell 5.1's NativeCommandError noise.
+$ErrorActionPreference = 'Continue'
+& cmd.exe /c "`"$server`" -m `"$model`" -c 16384 --host 127.0.0.1 --port 18555 -ngl 99 -fa on -t 6 -np 1 --no-webui >> `"$log`" 2>&1"
