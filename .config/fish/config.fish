@@ -37,6 +37,8 @@ thefuck --alias | source
 set -x GPG_TTY (tty)
 mise activate fish | source
 fish_add_path --move $HOME/.local/bin
+# Bun-installed pi must win over the ~/.local/bin wrapper so nexus can verify it.
+fish_add_path --move $HOME/.bun/bin
 
 # Added by Windsurf - Next
 fish_add_path /Users/kaoru/.codeium/windsurf/bin
