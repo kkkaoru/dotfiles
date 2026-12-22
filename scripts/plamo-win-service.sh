@@ -51,9 +51,10 @@ install_task() {
   ssh_win "powershell -NoProfile -ExecutionPolicy Bypass -File \"${data}/plamo-win-start.ps1\" -InstallTask"
 }
 
+# `schtasks /end` ends the task's process tree; no taskkill, so a server started outside the task
+# is left alone instead of being killed.
 stop_server() {
   ssh_win "schtasks /end /tn ${TASK}" >/dev/null 2>&1 || true
-  ssh_win 'taskkill /F /IM llama-server.exe' >/dev/null 2>&1 || true
 }
 
 start_server() {

@@ -163,6 +163,7 @@ export default class Spaces extends View {
     this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]"));
     this.load = {}; // machine -> { cpu, gpu, memory } in percent, each null without a reading
     this.loadAsking = new Set();
+    this.loadAt = 0; // when a load read last finished; render refreshes when it is stale
     this.refreshMachines(cx);
     cx.timer.every(15000, (cx) => this.refreshMachines(cx));
     cx.timer.every(LOAD_MS, (cx) => this.refreshLoad(cx));
@@ -291,6 +292,7 @@ export default class Spaces extends View {
           readOn(name, "powershell", ["-NoProfile", "-Command", LOAD_SCRIPT], parseLoad),
         ]);
         this.loadAsking.delete(name);
+        this.loadAt = Date.now();
         const next = { cpu: load?.cpu ?? null, gpu, memory: load?.memory ?? null };
         const nothing = { cpu: null, gpu: null, memory: null };
         const changed = JSON.stringify(next) !== JSON.stringify(this.load[name] ?? nothing);
@@ -962,7 +964,17 @@ export default class Spaces extends View {
     );
   }
 
-  render() {
+  render(cx) {
+    // Timers can be throttled while the window is in the background, so a visible render also
+    // refreshes a stale reading instead of waiting for the 60 s tick.
+    const now = Date.now();
+    if (now - this.loadAt > LOAD_MS) {
+      if (now - this.loadAt > LOAD_MS * 2) {
+        this.loadAsking.clear();
+      }
+      this.loadAt = now;
+      this.refreshLoad(cx);
+    }
     const t = theme();
     const collapsed = narrow();
     const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];

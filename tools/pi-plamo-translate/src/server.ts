@@ -151,7 +151,7 @@ function llamaSpec(home: string, port: number, command: string): SpawnSpec {
       "-m",
       joined(home, GGUF_MODEL),
       "-c",
-      "65536",
+      "40960",
       "--port",
       String(port),
       "-np",
