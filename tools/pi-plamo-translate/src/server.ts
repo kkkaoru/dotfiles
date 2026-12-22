@@ -143,9 +143,20 @@ function mlxSpec(home: string, port: number, command: string): SpawnSpec {
 }
 
 function llamaSpec(home: string, port: number, command: string): SpawnSpec {
+  // Flash attention is faster on the Vulkan backend (measured on RDNA 2: 313 vs 299 tok/s) and
+  // harmless on CPU, so an on-demand spawn gets the same setting as the my-win service.
   return {
     command,
-    args: ["-m", joined(home, GGUF_MODEL), "-c", LLAMA_CONTEXT, "--port", String(port)],
+    args: [
+      "-m",
+      joined(home, GGUF_MODEL),
+      "-c",
+      LLAMA_CONTEXT,
+      "--port",
+      String(port),
+      "-fa",
+      "on",
+    ],
   };
 }
 

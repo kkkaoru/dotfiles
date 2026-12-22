@@ -97,6 +97,8 @@ test("llama.cpp is used when mlx is absent", () => {
       "16384",
       "--port",
       "18555",
+      "-fa",
+      "on",
     ],
   });
 });
@@ -118,6 +120,8 @@ test("Windows looks for llama-server.exe", () => {
       "16384",
       "--port",
       "18555",
+      "-fa",
+      "on",
     ],
   });
 });
