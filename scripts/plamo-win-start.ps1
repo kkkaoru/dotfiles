@@ -1,8 +1,10 @@
 param([switch]$InstallTask)
 # Serve my-win's PLaMo 3 Translate from the PlamoTranslateStart scheduled task, so the server owns
 # its lifetime instead of an SSH session. The RX 6900 XT (RDNA 2) runs the Vulkan backend with
-# every layer offloaded and flash attention on (wave32, integer dot product, fp16); 6 threads
-# match the Ryzen 5 3600's physical cores for the CPU-side work.
+# every layer offloaded (wave32, integer dot product, fp16). Flash attention is off: on this GPU
+# its shader is ~10x slower than the normal path on 400-800-token prompts (pp 8099 vs 795 tok/s).
+# Eight slots let the Pi plugin's concurrent requests batch (8-request burst 538 ms -> 253 ms);
+# 65536 context is 8192 per slot. Six threads match the Ryzen 5 3600's physical cores.
 $ErrorActionPreference = 'Stop'
 $task = 'PlamoTranslateStart'
 $data = Join-Path $env:USERPROFILE '.local\share\plamo-translate'
@@ -31,4 +33,4 @@ if (-not (Test-Path $server) -or -not (Test-Path $model)) {
 "$(Get-Date -Format o) serving $model" | Out-File -FilePath $log -Append -Encoding utf8
 # cmd.exe appends llama-server's stderr to the log without PowerShell 5.1's NativeCommandError noise.
 $ErrorActionPreference = 'Continue'
-& cmd.exe /c "`"$server`" -m `"$model`" -c 16384 --host 127.0.0.1 --port 18555 -ngl 99 -fa on -t 6 -np 1 --no-webui >> `"$log`" 2>&1"
+& cmd.exe /c "`"$server`" -m `"$model`" -c 65536 --host 127.0.0.1 --port 18555 -ngl 99 -fa off -t 6 -np 8 --no-webui >> `"$log`" 2>&1"

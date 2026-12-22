@@ -94,11 +94,13 @@ test("llama.cpp is used when mlx is absent", () => {
       "-m",
       "/Users/x/.local/share/plamo-translate/plamo-3-translate-0.8b-Q4_K_M.gguf",
       "-c",
-      "16384",
+      "65536",
       "--port",
       "18555",
+      "-np",
+      "8",
       "-fa",
-      "on",
+      "off",
     ],
   });
 });
@@ -117,11 +119,13 @@ test("Windows looks for llama-server.exe", () => {
       "-m",
       "/Users/x/.local/share/plamo-translate/plamo-3-translate-0.8b-Q4_K_M.gguf",
       "-c",
-      "16384",
+      "65536",
       "--port",
       "18555",
+      "-np",
+      "8",
       "-fa",
-      "on",
+      "off",
     ],
   });
 });

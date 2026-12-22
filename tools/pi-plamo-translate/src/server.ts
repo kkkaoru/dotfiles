@@ -12,7 +12,7 @@ const MLX_SERVER = ".local/bin/plamo-mlx-server";
 const MLX_MODEL = ".local/share/plamo-translate/plamo-3-translate-0.8b-mlx-4bit";
 const LLAMA_SERVER = ".local/share/plamo-translate/llama.cpp/llama-server";
 const GGUF_MODEL = ".local/share/plamo-translate/plamo-3-translate-0.8b-Q4_K_M.gguf";
-const LLAMA_CONTEXT = "16384";
+
 const WINDOWS = "win32";
 const STOP = ["<|plamo:tag|>", "<|plamo:bos|>"];
 const TEMPERATURE = 0;
@@ -143,19 +143,21 @@ function mlxSpec(home: string, port: number, command: string): SpawnSpec {
 }
 
 function llamaSpec(home: string, port: number, command: string): SpawnSpec {
-  // Flash attention is faster on the Vulkan backend (measured on RDNA 2: 313 vs 299 tok/s) and
-  // harmless on CPU, so an on-demand spawn gets the same setting as the my-win service.
+  // Same settings as the my-win service: flash attention off (its Vulkan shader is ~10x slower
+  // on 400-800-token prompts on RDNA 2) and eight slots so concurrent translations batch.
   return {
     command,
     args: [
       "-m",
       joined(home, GGUF_MODEL),
       "-c",
-      LLAMA_CONTEXT,
+      "65536",
       "--port",
       String(port),
+      "-np",
+      "8",
       "-fa",
-      "on",
+      "off",
     ],
   };
 }

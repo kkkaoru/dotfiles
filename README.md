@@ -193,7 +193,11 @@ my-win serves PLaMo 3 Translate 0.8B itself, on its Radeon RX 6900 XT (RDNA 2) t
 llama.cpp's Vulkan backend, so Pi and dsh sessions on that box translate without the Mac.
 `scripts/plamo-win-service.sh` manages the server over SSH; the `PlamoTranslateStart`
 scheduled task runs `scripts/plamo-win-start.ps1` at logon with all layers offloaded
-(`-ngl 99`), flash attention on and six threads for the Ryzen 5 3600's physical cores.
+(`-ngl 99`), flash attention off, eight slots (65536 context, 8192 per slot) so concurrent
+translations batch, and six threads for the Ryzen 5 3600's physical cores. Flash attention
+is off because its Vulkan shader on RDNA 2 is ~10x slower than the normal path on
+400-800-token prompts (pp 8099 vs 795 tok/s); decode is ~5% slower. The eight slots cut an
+eight-request burst from 538 ms to 253 ms.
 
 ```sh
 ./scripts/plamo-win-service.sh install   # copy the launcher, register the task, start it
