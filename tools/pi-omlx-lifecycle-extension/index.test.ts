@@ -176,7 +176,7 @@ it("surfaces a warning notification when ensure-omlx fails during a model switch
   expect(ctx.ui.notify).toHaveBeenCalledWith("omlx start skipped: missing app", "warning");
 });
 
-it("warms omlx on before_provider_headers for local omlx/qwen4 providers and ignores others", async () => {
+it("warms omlx on before_provider_headers for local omlx providers and ignores others", async () => {
   const exec = vi.fn().mockResolvedValue({ code: 0, stderr: "", stdout: "" });
   const { handlers, host } = createHost(exec);
 
@@ -184,7 +184,7 @@ it("warms omlx on before_provider_headers for local omlx/qwen4 providers and ign
   await handlers.get("before_provider_headers")?.({}, createContext("anthropic"));
   expect(exec).not.toHaveBeenCalled();
 
-  await handlers.get("before_provider_headers")?.({}, createContext("qwen4"));
+  await handlers.get("before_provider_headers")?.({}, createContext("omlx"));
   expect(exec).toHaveBeenCalledWith(
     expect.stringContaining("ensure-omlx"),
     [],

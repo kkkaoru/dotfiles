@@ -8,8 +8,6 @@ PORT="${OMLX_PORT:-8891}"
 HEALTH="http://127.0.0.1:${PORT}/health"
 BONSAI_ID="${BONSAI_MODEL_ID:-Ternary-Bonsai-2-27B-mlx-2bit}"
 BONSAI_SRC="${BONSAI_MODEL_DIR:-$HOME/Models/Ternary-Bonsai-2-27B-mlx-2bit}"
-QWEN4_ID="${QWEN4_MODEL_ID:-Qwen4-35B-A3B-oQ4e-mtp}"
-QWEN4_SRC="${QWEN4_MODEL_DIR:-$HOME/Models/Qwen4-35B-A3B-oQ4e-mtp}"
 
 # oMLX only scans model dirs at start. Link local checkpoints first, or a healthy
 # server that started earlier answers 404 for newly downloaded models.
@@ -32,14 +30,10 @@ serving_model() {
 }
 
 link_local_model "$BONSAI_ID" "$BONSAI_SRC"
-link_local_model "$QWEN4_ID" "$QWEN4_SRC"
 
 if curl -sf --max-time 2 "$HEALTH" >/dev/null; then
   needs_restart=0
   if [ -f "$BONSAI_SRC/config.json" ] && ! serving_model "$BONSAI_ID"; then
-    needs_restart=1
-  fi
-  if [ -f "$QWEN4_SRC/config.json" ] && ! serving_model "$QWEN4_ID"; then
     needs_restart=1
   fi
   if [ "$needs_restart" -eq 0 ]; then
