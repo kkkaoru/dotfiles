@@ -392,7 +392,7 @@
           "contextWindow": 40000,
           "maxTokens": 16384,
           "samplingParams": {
-            "temperature": 1.0,
+            "temperature": 1,
             "top_p": 0.95,
             "top_k": 20,
             "min_p": 0.05
@@ -440,7 +440,7 @@
           "contextWindow": 40000,
           "maxTokens": 16384,
           "samplingParams": {
-            "temperature": 1.0,
+            "temperature": 1,
             "top_p": 0.95,
             "top_k": 20,
             "min_p": 0.05
@@ -455,7 +455,9 @@
       ]
     },
     "cloudflare-workers-ai": {
-      "headers": { "x-session-affinity": "pi-agent" },
+      "headers": {
+        "x-session-affinity": "pi-agent"
+      },
       "modelOverrides": {
         "@cf/deepseek-ai/deepseek-v4.1-flash-1214": {
           "contextWindow": 262144,
@@ -480,7 +482,7 @@
             "thinkingFormat": "openai"
           },
           "samplingParams": {
-            "temperature": 1.0,
+            "temperature": 1,
             "top_p": 0.95
           },
           "inputLimits": {
@@ -501,7 +503,7 @@
           "contextWindow": 262144,
           "maxTokens": 65536,
           "samplingParams": {
-            "temperature": 1.0,
+            "temperature": 1,
             "top_p": 0.95
           },
           "inputLimits": {
@@ -521,7 +523,9 @@
       }
     },
     "cloudflare-ai-gateway": {
-      "headers": { "x-session-affinity": "pi-agent" },
+      "headers": {
+        "x-session-affinity": "pi-agent"
+      },
       "models": [
         {
           "id": "workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1214",
@@ -529,12 +533,20 @@
           "contextWindow": 262144,
           "maxTokens": 65536,
           "reasoning": true,
-          "input": ["text", "image"],
+          "input": [
+            "text",
+            "image"
+          ],
           "samplingParams": {
-            "temperature": 1.0,
+            "temperature": 1,
             "top_p": 0.95
           },
-          "cost": { "input": 0.3, "output": 1.2, "cacheRead": 0.006, "cacheWrite": 0 },
+          "cost": {
+            "input": 0.3,
+            "output": 1.2,
+            "cacheRead": 0.006,
+            "cacheWrite": 0
+          },
           "thinkingLevelMap": {
             "off": "none",
             "minimal": null,
@@ -593,7 +605,7 @@
             "thinkingFormat": "openai"
           },
           "samplingParams": {
-            "temperature": 1.0,
+            "temperature": 1,
             "top_p": 0.95
           },
           "inputLimits": {
@@ -614,7 +626,7 @@
           "contextWindow": 262144,
           "maxTokens": 65536,
           "samplingParams": {
-            "temperature": 1.0,
+            "temperature": 1,
             "top_p": 0.95
           },
           "inputLimits": {
