@@ -197,7 +197,9 @@ scheduled task runs `scripts/plamo-win-start.ps1` at logon with all layers offlo
 translations batch, and six threads for the Ryzen 5 3600's physical cores. Flash attention
 is off because its Vulkan shader on RDNA 2 is ~10x slower than the normal path on
 400-800-token prompts (pp 8099 vs 795 tok/s); decode is ~5% slower. The eight slots cut an
-eight-request burst from 538 ms to 253 ms.
+eight-request burst from 538 ms to 253 ms. After 60 s idle the server sleeps
+(`--sleep-idle-seconds 60`), dropping its GPU memory from 819 MB to 3 MB; the next
+translation wakes it in about 2.4 s.
 
 ```sh
 ./scripts/plamo-win-service.sh install   # copy the launcher, register the task, start it

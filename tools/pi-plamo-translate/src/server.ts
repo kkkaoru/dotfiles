@@ -158,6 +158,8 @@ function llamaSpec(home: string, port: number, command: string): SpawnSpec {
       "8",
       "-fa",
       "off",
+      "--sleep-idle-seconds",
+      "60",
     ],
   };
 }

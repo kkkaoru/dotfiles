@@ -101,6 +101,8 @@ test("llama.cpp is used when mlx is absent", () => {
       "8",
       "-fa",
       "off",
+      "--sleep-idle-seconds",
+      "60",
     ],
   });
 });
@@ -126,6 +128,8 @@ test("Windows looks for llama-server.exe", () => {
       "8",
       "-fa",
       "off",
+      "--sleep-idle-seconds",
+      "60",
     ],
   });
 });
