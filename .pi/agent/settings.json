@@ -1,12 +1,14 @@
 {
-  "lastChangelogVersion": "1.10.0",
+  "lastChangelogVersion": "1.11.0",
   "theme": "dracula",
   "tuiMode": "fullscreen",
-  "defaultProvider": "cloudflare-ai-gateway",
-  "defaultModel": "workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+  "defaultProvider": "fireworks",
+  "defaultModel": "auto",
   "defaultThinkingLevel": "medium",
   "steeringMode": "all",
-  "defaultTools": ["+codemode"],
+  "defaultTools": [
+    "+codemode"
+  ],
   "codemode": {
     "mode": "only"
   },
