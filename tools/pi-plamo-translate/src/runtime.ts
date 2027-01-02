@@ -328,8 +328,14 @@ export async function translateInput(
     return { action: "continue" };
   }
   begin(runtime);
-  const english = await translateText(runtime, event.text, runtime.settings.promptLanguage);
-  noteDone(runtime);
+  let english = event.text;
+  try {
+    english = await translateText(runtime, event.text, runtime.settings.promptLanguage);
+  } catch (error: unknown) {
+    warnOnce(runtime, `plamo-translate: translating the prompt failed: ${errorMessage(error)}`);
+  } finally {
+    noteDone(runtime);
+  }
   if (english === event.text) {
     return { action: "continue" };
   }

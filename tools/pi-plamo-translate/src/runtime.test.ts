@@ -272,6 +272,24 @@ test("a slow translation shows progress in the footer only", async () => {
   expect(sink.status).toStrictEqual(["PLaMo 0/1", undefined]);
 });
 
+test("a failed prompt translation does not leak the progress count", async () => {
+  const sink = ui();
+  const clock = manualClock();
+  const box = createRuntime(
+    settings,
+    server(
+      async (text) => `JA:${text}`,
+      () => Promise.reject(new Error("down")),
+    ),
+    clock.sleep,
+  );
+  expect(await translateInput(box, input("タブを追加して"), sink)).toStrictEqual({
+    action: "continue",
+  });
+  expect(sink.notes).toStrictEqual(["plamo-translate: translating the prompt failed: down"]);
+  expect(box.progress).toStrictEqual({ done: 0, total: 0, shown: false, waiting: false });
+});
+
 test("a translation that finishes in time shows no progress at all", async () => {
   const sink = ui();
   const clock = manualClock();
