@@ -19,6 +19,9 @@ export const RESUME_LINE_BUDGET = 120;
 // Two lines per request, so 128 requests is the most one text may ever cost.
 // Anything longer is a transcript dump, not prose the user is waiting to read.
 export const LINE_LIMIT = 256;
+// Line count alone leaves a single long line unbounded: a rule of thousands of symbols would be
+// Chunked into as many requests as it has tokens. Anything past this is a dump, not a message.
+export const CHAR_LIMIT = 8192;
 // Thinking is internal narration, not a reply the user reads; translating it saturates the server.
 export const DISPLAY_TYPES = [
   "user",
@@ -63,7 +66,7 @@ export function replyRule(replyLanguage: string, promptLanguage: string): string
 }
 
 export function tooLong(text: string): boolean {
-  return text.split("\n").length > LINE_LIMIT;
+  return text.split("\n").length > LINE_LIMIT || text.length > CHAR_LIMIT;
 }
 
 export function needsDisplayTranslation(

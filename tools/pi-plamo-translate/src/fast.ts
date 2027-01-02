@@ -1,5 +1,11 @@
 // This TypeScript file is executed with Bun.
-import { fencedLines, translateMarkdown, translateProse, type Translator } from "./plamo.ts";
+import {
+  fencedLines,
+  isTranslatable,
+  translateMarkdown,
+  translateProse,
+  type Translator,
+} from "./plamo.ts";
 
 const MARKER = /^(\s*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+|>\s*)*)(.+)$/u;
 const CHUNK_LINES = 2;
@@ -33,7 +39,7 @@ function piecesOf(lines: readonly string[], fenced: readonly boolean[]): readonl
       return [];
     }
     const piece = pieceOf(line, index);
-    return piece === undefined ? [] : [piece];
+    return piece === undefined || !isTranslatable(piece.body) ? [] : [piece];
   });
 }
 
@@ -81,6 +87,8 @@ function reflowed(lines: readonly string[], fenced: readonly boolean[]): string[
       !BLOCK_START.test(line) &&
       !BLOCK_START.test(previous) &&
       !HARD_BREAK.test(previous) &&
+      isTranslatable(line) &&
+      isTranslatable(previous) &&
       fenced[index] !== true &&
       fenced[index - 1] !== true;
     if (joins) {

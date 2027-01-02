@@ -9,11 +9,18 @@ import {
   shouldTranslatePrompt,
   statusText,
   textBlock,
+  tooLong,
   transformedInput,
 } from "./policy.ts";
 
 test("status counts the finished requests", () => {
   expect(statusText(1, 4)).toBe("PLaMo 1/4");
+});
+
+test("a single long line is too long, not only a long transcript", () => {
+  expect(tooLong("a".repeat(8192))).toBe(false);
+  expect(tooLong("a".repeat(8193))).toBe(true);
+  expect(tooLong("─".repeat(8193))).toBe(true);
 });
 
 test("slash commands and bang commands are left alone", () => {

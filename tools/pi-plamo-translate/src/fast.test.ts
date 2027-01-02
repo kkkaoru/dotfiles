@@ -20,6 +20,17 @@ test("a hard-wrapped paragraph is one request and one line", async () => {
   expect(translated).toBe("A1 A2 B1 B2");
 });
 
+test("a rule line is not joined into the paragraph above it", async () => {
+  const sent: string[] = [];
+  const rule = "─".repeat(500);
+  const translated = await translateFast(`Please fix this.\n${rule}`, async (text) => {
+    sent.push(text);
+    return text.toUpperCase();
+  });
+  expect(sent).toStrictEqual(["Please fix this."]);
+  expect(translated).toBe(`PLEASE FIX THIS.\n${rule}`);
+});
+
 test("a markdown hard break keeps its line", async () => {
   const sent: string[] = [];
   const translated = await translateFast("a1  \na2", async (text) => {

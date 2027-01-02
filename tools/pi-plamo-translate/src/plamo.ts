@@ -21,8 +21,9 @@ const PROTECTED =
 const SLOT = /\{\{(\d+)\}\}/gu;
 // Leading list/heading/quote markers stay as written; only the text after them is sent.
 const MARKER = /^(\s*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+|>\s*)*)(.*)$/u;
-const HAS_LETTER = /\p{L}/u;
 const RESERVED = "<|plamo:";
+// Prose is mostly letters; a line of box drawing or padding with one word in it is not.
+const MIN_LETTER_SHARE = 10;
 
 const KANA = /[぀-ヿ]/gu;
 const HAN = /[㐀-鿿]/gu;
@@ -59,8 +60,12 @@ export function isInLanguage(text: string, lang: string): boolean {
 export const plamoPrompt = (text: string, lang: string): string =>
   `<|plamo:tag|>dataset<|plamo:msg|>translation<|plamo:tag|>input<|plamo:msg|>${text}<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>${lang}${lang === "ja" ? POLITE_FORM : ""}<|plamo:msg|>`;
 
-const untranslatable = (text: string): boolean =>
-  !HAS_LETTER.test(text.replace(SLOT, "")) || text.includes(RESERVED);
+const untranslatable = (text: string): boolean => {
+  const body = text.replace(SLOT, "");
+  const letters = count(body, LETTER);
+  const visible = body.replaceAll(/\s/gu, "").length;
+  return letters === 0 || letters * MIN_LETTER_SHARE < visible || text.includes(RESERVED);
+};
 
 // A dropped or duplicated slot would lose code, so the source is kept instead.
 const slotsIntact = (out: string, kept: readonly string[]): boolean => {
@@ -76,6 +81,11 @@ const restore = (out: string | null, kept: readonly string[], source: string): s
 function mask(text: string): { readonly masked: string; readonly kept: string[] } {
   const kept: string[] = [];
   return { masked: text.replace(PROTECTED, (match) => `{{${kept.push(match) - 1}}}`), kept };
+}
+
+/** Whether a piece is prose worth sending: not empty of letters, not mostly symbols. */
+export function isTranslatable(text: string): boolean {
+  return !untranslatable(mask(text).masked);
 }
 
 /** Translates one piece of prose, keeping code spans and URLs byte for byte. */

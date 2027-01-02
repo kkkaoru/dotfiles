@@ -10,7 +10,10 @@ You see Japanese. The agent reads and writes English.
   reads it. The transcript shows what you typed. Slash commands, `!` shell lines, and messages
   injected by extensions are not rewritten.
 - One text may cost at most 128 requests: two lines per request, so a text longer than 256 lines
-  is left as written. Drawing never starts a translation either, so a redraw of a long transcript,
+  is left as written, and a text past 8192 characters is left as written too so one long line
+  cannot be chunked into an unbounded run of requests. Lines that are not prose (a rule of
+  thousands of symbols, a border, padding) are skipped instead of being joined to the paragraph
+  above. Drawing never starts a translation either, so a redraw of a long transcript,
   a resume or a reload asks the model for nothing.
 - The assistant's final replies (messages that call no tool), and compaction summaries, are drawn
   in `replyLanguage` (default `ja`). Thinking blocks, tool-call narration, tool rows and tool output

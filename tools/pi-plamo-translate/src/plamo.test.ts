@@ -120,6 +120,18 @@ test("an empty translation keeps the source", async () => {
   expect(await translateProse("Hello", async () => "  ")).toBe("Hello");
 });
 
+test("text dominated by symbols is not sent", async () => {
+  const sent: string[] = [];
+  const source = `fix it ${"─".repeat(500)}`;
+  expect(
+    await translateProse(source, async (text) => {
+      sent.push(text);
+      return "never";
+    }),
+  ).toBe(source);
+  expect(sent).toStrictEqual([]);
+});
+
 test("text made only of code is not sent", async () => {
   expect(await translateProse("`ls -la`", async () => "never")).toBe("`ls -la`");
 });
