@@ -51,3 +51,5 @@ fish_add_path /Users/kaoru/.antigravity/antigravity/bin
 
 # Added by Windsurf
 fish_add_path /Users/kaoru/.codeium/windsurf/bin
+
+set -gx PATH "/Users/kkk4oru/.pixi/bin" $PATH
