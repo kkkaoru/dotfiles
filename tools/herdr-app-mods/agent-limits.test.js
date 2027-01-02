@@ -6,8 +6,10 @@ import AgentLimits, {
   parseAntigravity,
   parseAwsCost,
   parseColabUsage,
+  parseFireworksUsage,
   parseGatewayCost,
   parseLimits,
+  parseNexusUsage,
   parseOllamaBalance,
   shownWindows,
 } from "../../.config/herdr-app/mods/agent-limits/main.js";
@@ -89,16 +91,29 @@ const ANTIGRAVITY = JSON.stringify([
 // `colab usage` as the CLI prints it for an account with compute units left.
 const COLAB = "Current balance: 194.09 compute units\nUsage rate: 5.38/hr";
 
-// `scripts/gateway-cost.sh` prints the gateway's own dollars for today.
-const GATEWAY = "18.225484842588916\n";
+// Trimmed from real `codexbar usage --provider muse --json`.
+const MUSE = JSON.stringify([
+  {
+    provider: "muse",
+    usage: { primary: { windowMinutes: 300, usedPercent: 5 }, secondary: null, tertiary: null },
+  },
+]);
+// `scripts/nexus-usage.sh` prints the monthly Nexus plan usage.
+const NEXUS = JSON.stringify({
+  monthly: { usedPercent: 42.4, endTime: "2026-12-01T00:00:00Z" },
+});
+// `scripts/fireworks-usage.sh` prints the remaining Fireworks account balance.
+const FIREWORKS = "$12.34\n";
+// `scripts/gateway-usage.sh` prints the gateway's own dollars for a window.
+const GATEWAY = "$18.20/24h\n";
 // `scripts/bedrock-cost.sh` prints Amazon Bedrock's dollars for the last complete UTC day.
 const BEDROCK = "2.1932\n";
 
 const ANSWERS = {
-  claude: CLAUDE,
+  nexus: NEXUS,
+  fireworks: FIREWORKS,
   codex: CODEX,
-  ollama: OLLAMA,
-  opencodego: GO_ERROR,
+  muse: MUSE,
   grok: GROK,
   antigravity: ANTIGRAVITY,
   colab: COLAB,
@@ -113,8 +128,13 @@ function newLimits(answers) {
       return { code: 0, stdout: answers[args[2]], stderr: "" };
     }
     const scripted =
-      ["opencodego", "colab", "gateway", "bedrock"].find((name) => args[1].includes(name)) ??
-      "ollama";
+      [
+        ["nexus-usage", "nexus"],
+        ["fireworks-usage", "fireworks"],
+        ["colab", "colab"],
+        ["gateway-usage", "gateway"],
+        ["bedrock-cost", "bedrock"],
+      ].find(([needle]) => args[1].includes(needle))?.[1] ?? "nexus";
     return { code: 0, stdout: answers[scripted], stderr: "" };
   };
   host.theme = { dim: "#d", foreground: "#f", blocked: "#r", chrome: "#c", border: "#b" };
@@ -202,35 +222,29 @@ test("parseLimits throws on output that is not CodexBar's JSON", () => {
   expect(() => parseLimits("Segmentation fault")).toThrow();
 });
 
-test("init asks each provider once, Ollama from its balance API and OpenCode Go from its usage API, and polls every five minutes", async () => {
+test("init asks each provider once, Nexus and Fireworks from their usage scripts, and polls every five minutes", async () => {
   const { cx, tasks, timers } = newLimits(ANSWERS);
   await Promise.all(tasks);
   expect(host.calls).toStrictEqual([
-    ["exec", "codexbar", ["usage", "--provider", "claude", "--source", "oauth", "--json"]],
+    [
+      "exec",
+      "sh",
+      ["-c", '"$HOME/ghq/github.com/kkkaoru/dotfiles/scripts/nexus-usage.sh" 2>/dev/null'],
+    ],
+    [
+      "exec",
+      "sh",
+      ["-c", '"$HOME/ghq/github.com/kkkaoru/dotfiles/scripts/fireworks-usage.sh" 2>/dev/null'],
+    ],
     ["exec", "codexbar", ["usage", "--provider", "codex", "--source", "auto", "--json"]],
-    [
-      "exec",
-      "sh",
-      [
-        "-c",
-        'key="$OLLAMA_API_KEY"; for file in ~/.codex/.env ~/.env; do [ -n "$key" ] || key=$(sed -n "s/^OLLAMA_API_KEY=//p" "$file" 2>/dev/null | head -n 1 | tr -d "\\"\'"); done; [ -n "$key" ] || key=$(plutil -extract ollama-cloud.key raw -o - ~/.pi/agent/auth.json 2>/dev/null); printf "Authorization: Bearer %s\\n" "$key" | curl --silent --fail --max-time 20 -H @- https://ollama.com/api/balance',
-      ],
-    ],
-    [
-      "exec",
-      "sh",
-      [
-        "-c",
-        'export OPENCODE_API_KEY="${OPENCODE_API_KEY:-$(plutil -extract opencode-go.key raw -o - ~/.pi/agent/auth.json 2>/dev/null)}"; codexbar usage --provider opencodego --source api --json',
-      ],
-    ],
+    ["exec", "codexbar", ["usage", "--provider", "muse", "--source", "auto", "--json"]],
     ["exec", "codexbar", ["usage", "--provider", "grok", "--source", "auto", "--json"]],
     ["exec", "codexbar", ["usage", "--provider", "antigravity", "--source", "auto", "--json"]],
-    ["exec", "sh", ["-c", '"${COLAB_CLI:-$HOME/.local/bin/colab}" --auth=adc usage']],
+    ["exec", "sh", ["-c", '"${COLAB_CLI:-$HOME/.local/bin/colab}" usage']],
     [
       "exec",
       "sh",
-      ["-c", '"$HOME/ghq/github.com/kkkaoru/dotfiles/scripts/gateway-cost.sh" 2>/dev/null'],
+      ["-c", '"$HOME/ghq/github.com/kkkaoru/dotfiles/scripts/gateway-usage.sh" 2>/dev/null'],
     ],
     [
       "exec",
@@ -255,7 +269,7 @@ test("the gateway row keeps up with pi's footer, asking only itself every minute
     [
       "exec",
       "sh",
-      ["-c", '"$HOME/ghq/github.com/kkkaoru/dotfiles/scripts/gateway-cost.sh" 2>/dev/null'],
+      ["-c", '"$HOME/ghq/github.com/kkkaoru/dotfiles/scripts/gateway-usage.sh" 2>/dev/null'],
     ],
   ]);
 });
@@ -278,10 +292,10 @@ test("the Bedrock row asks only itself every hour", async () => {
 test("render shows each provider's windows, a dash for one that failed or has not answered", async () => {
   const { view, tasks } = newLimits(ANSWERS);
   expect(drawn(view)).toStrictEqual([
-    ["icons/claude.svg", "—"],
+    ["mods/agent-limits/nexus.svg", "—"],
+    ["mods/agent-limits/fireworks.svg", "—"],
     ["icons/codex.svg", "—"],
-    ["icons/ollama.svg", "—"],
-    ["icons/opencode.svg", "—"],
+    ["icons/muse.svg", "—"],
     ["icons/grok.svg", "—"],
     ["icons/antigravity.svg", "—"],
     ["mods/agent-limits/colab.svg", "—"],
@@ -290,14 +304,14 @@ test("render shows each provider's windows, a dash for one that failed or has no
   ]);
   await Promise.all(tasks);
   expect(drawn(view)).toStrictEqual([
-    ["icons/claude.svg", "7d24%"],
+    ["mods/agent-limits/nexus.svg", "30d42%"],
+    ["mods/agent-limits/fireworks.svg", "$12.34"],
     ["icons/codex.svg", "61%"],
-    ["icons/ollama.svg", "5h12%"],
-    ["icons/opencode.svg", "—"],
+    ["icons/muse.svg", "5h5%"],
     ["icons/grok.svg", "7d0%"],
     ["icons/antigravity.svg", "💧7d88%", "🤖7d40%", "🅰️7d60%"],
     ["mods/agent-limits/colab.svg", "194CU"],
-    ["mods/agent-limits/cloudflare.svg", "$18.2/24h"],
+    ["mods/agent-limits/cloudflare.svg", "$18.20/24h"],
     ["mods/agent-limits/bedrock.svg", "$2.19/day"],
   ]);
 });
@@ -309,29 +323,29 @@ test("render shows a window without a length as its percent alone, and shows the
   await Promise.all(tasks);
   expect(drawn(view)[4]).toStrictEqual(["icons/grok.svg", "1d"]);
 
-  const fullClaude = JSON.stringify([
+  const fullCodex = JSON.stringify([
     {
-      provider: "claude",
+      provider: "codex",
       usage: {
         primary: { windowMinutes: 300, usedPercent: 100, resetsAt: "2026-11-16T08:15:00Z" },
       },
     },
   ]);
-  const fullView = newLimits({ ...ANSWERS, claude: fullClaude });
+  const fullView = newLimits({ ...ANSWERS, codex: fullCodex });
   await Promise.all(fullView.tasks);
-  expect(drawn(fullView.view)[0]).toStrictEqual(["icons/claude.svg", "3h"]);
+  expect(drawn(fullView.view)[2]).toStrictEqual(["icons/codex.svg", "3h"]);
 
-  const nearlyFullClaude = JSON.stringify([
+  const nearlyFullCodex = JSON.stringify([
     {
-      provider: "claude",
+      provider: "codex",
       usage: {
         primary: { windowMinutes: 10080, usedPercent: 96, resetsAt: "2026-11-18T08:15:00Z" },
       },
     },
   ]);
-  const nearlyFullView = newLimits({ ...ANSWERS, claude: nearlyFullClaude });
+  const nearlyFullView = newLimits({ ...ANSWERS, codex: nearlyFullCodex });
   await Promise.all(nearlyFullView.tasks);
-  expect(drawn(nearlyFullView.view)[0]).toStrictEqual(["icons/claude.svg", "2d"]);
+  expect(drawn(nearlyFullView.view)[2]).toStrictEqual(["icons/codex.svg", "2d"]);
 });
 
 test("formatResetRemaining formats days, hours, or minutes (coarsest unit) or returns null when missing/expired", () => {
@@ -345,15 +359,21 @@ test("formatResetRemaining formats days, hours, or minutes (coarsest unit) or re
 });
 
 test("a window at 80% or more is drawn in the warning color", async () => {
-  const hot = JSON.stringify({ included: { session: { remaining_percent: 20 } } });
-  const { view, tasks } = newLimits({ ...ANSWERS, ollama: hot });
-  await Promise.all(tasks);
-  const [claude, codex, ollama] = view.render({}).kids.map((group) => group.kids[1]);
-  expect([claude.calls, ollama.calls]).toStrictEqual([
-    [["text_color", "#f"]],
-    [["text_color", "#r"]],
+  const hot = JSON.stringify([
+    {
+      provider: "grok",
+      usage: { primary: { windowMinutes: 10080, usedPercent: 85 }, secondary: null },
+    },
   ]);
-  expect(codex.calls).toStrictEqual([["text_color", "#f"]]);
+  const { view, tasks } = newLimits({ ...ANSWERS, grok: hot });
+  await Promise.all(tasks);
+  const [codex, grok] = [view.render({}).kids[2], view.render({}).kids[4]].map(
+    (group) => group.kids[1],
+  );
+  expect([codex.calls, grok.calls]).toStrictEqual([
+    [["flex_none"], ["text_color", "#f"]],
+    [["flex_none"], ["text_color", "#r"]],
+  ]);
 });
 
 test("a hundred-hour window is labelled in hours", () => {
@@ -382,10 +402,27 @@ test("the three cloud rows use their own brand icon", () => {
   ]);
 });
 
-test("parseGatewayCost reads the day's dollars, or is null when the script printed none", () => {
-  expect(parseGatewayCost(GATEWAY)).toStrictEqual([{ text: "$18.2/24h" }]);
-  expect(parseGatewayCost("0\n")).toStrictEqual([{ text: "$0.0/24h" }]);
+test("parseGatewayCost reads a labelled window, or is null when the script printed none", () => {
+  expect(parseGatewayCost(GATEWAY)).toStrictEqual([{ text: "$18.20/24h" }]);
+  expect(parseGatewayCost("$334.26/30d\n")).toStrictEqual([{ text: "$334.26/30d" }]);
+  expect(parseGatewayCost("18.225\n")).toStrictEqual([{ text: "$18.225/24h" }]);
   expect(parseGatewayCost("")).toBe(null);
+});
+
+test("parseFireworksUsage reads the balance, or is null when empty", () => {
+  expect(parseFireworksUsage(FIREWORKS)).toStrictEqual([{ text: "$12.34" }]);
+  expect(parseFireworksUsage("")).toBe(null);
+});
+
+test("parseNexusUsage reads the monthly window, or is null when unavailable", () => {
+  expect(parseNexusUsage(NEXUS)).toStrictEqual([
+    { label: "30d", used: 42, resetsAt: "2026-12-01T00:00:00Z" },
+  ]);
+  expect(parseNexusUsage(JSON.stringify({ monthly: { usedPercent: 10 } }))).toStrictEqual([
+    { label: "30d", used: 10 },
+  ]);
+  expect(parseNexusUsage("not json")).toBe(null);
+  expect(parseNexusUsage(JSON.stringify({}))).toBe(null);
 });
 
 test("parseAwsCost reads the day's dollars, or is null when the script printed none", () => {
@@ -401,18 +438,14 @@ test("the monthly window omits its 30d label", () => {
   expect(parseLimits(answer)).toStrictEqual([{ label: null, used: 61 }]);
 });
 
-test("Claude's icon keeps its own colors, the one-color glyphs take the text color", () => {
+test("one-color glyphs take the text color, image icons keep their own colors", () => {
   const { view } = newLimits(ANSWERS);
-  const [claude, codex, ollama] = view.render({}).kids.map((group) => group.kids[0]);
-  expect([claude.kind, claude.calls]).toStrictEqual([
-    "image",
-    [["w", 14], ["h", 14], ["flex_none"]],
-  ]);
-  expect([codex.kind, codex.calls]).toStrictEqual(["image", [["w", 14], ["h", 14], ["flex_none"]]]);
-  expect([ollama.kind, ollama.calls]).toStrictEqual([
+  const [nexus, , codex] = view.render({}).kids.map((group) => group.kids[0]);
+  expect([nexus.kind, nexus.calls]).toStrictEqual([
     "svg",
-    [["size", 14], ["flex_none"], ["text_color", "#f"]],
+    [["size", 13], ["flex_none"], ["text_color", "#f"]],
   ]);
+  expect([codex.kind, codex.calls]).toStrictEqual(["image", [["w", 13], ["h", 13], ["flex_none"]]]);
 });
 
 test("shownWindows shows only the shortest window while none is used up", () => {
@@ -451,9 +484,9 @@ test("shownWindows keeps a lone window and an empty list as they are", () => {
 });
 
 test("a provider's windows are drawn as shownWindows leaves them", async () => {
-  const goMonthly = JSON.stringify([
+  const codexMonthly = JSON.stringify([
     {
-      provider: "opencodego",
+      provider: "codex",
       usage: {
         primary: { windowMinutes: 300, usedPercent: 0 },
         secondary: { windowMinutes: 10080, usedPercent: 22 },
@@ -461,7 +494,7 @@ test("a provider's windows are drawn as shownWindows leaves them", async () => {
       },
     },
   ]);
-  const { view, tasks } = newLimits({ ...ANSWERS, opencodego: goMonthly });
+  const { view, tasks } = newLimits({ ...ANSWERS, codex: codexMonthly });
   await Promise.all(tasks);
-  expect(drawn(view)[3]).toStrictEqual(["icons/opencode.svg", "5h0%"]);
+  expect(drawn(view)[2]).toStrictEqual(["icons/codex.svg", "5h0%"]);
 });

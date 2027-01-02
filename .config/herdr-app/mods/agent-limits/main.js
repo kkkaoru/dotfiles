@@ -16,7 +16,7 @@ const BEDROCK_POLL_MS = 60 * 60 * 1000;
 const WARN_PERCENT = 80;
 const FULL_PERCENT = 100;
 const RESET_PERCENT = 95;
-const ICON_SIZE = 14;
+const ICON_SIZE = 13;
 const MS_PER_MINUTE = 60 * 1000;
 const MINUTES_PER_HOUR = 60;
 const HOURS_PER_DAY = 24;
@@ -45,10 +45,15 @@ const OPENCODE_GO_USAGE = [
 
 // The Colab CLI's oauth2 strategy asks for an authorization code on stdin, which no spawned
 // command can answer, so ask with Application Default Credentials as scripts/colab does.
-const COLAB_USAGE = '"${COLAB_CLI:-$HOME/.local/bin/colab}" --auth=adc usage';
+const COLAB_USAGE = '"${COLAB_CLI:-$HOME/.local/bin/colab}" usage';
 // The AI Gateway's own cost for today: the script keeps the account id encrypted and renews
 // wrangler's hourly token, so this is the number the dashboard and pi's footer show.
-const GATEWAY_COST = '"$HOME/ghq/github.com/kkkaoru/dotfiles/scripts/gateway-cost.sh" 2>/dev/null';
+const GATEWAY_COST = '"$HOME/ghq/github.com/kkkaoru/dotfiles/scripts/gateway-usage.sh" 2>/dev/null';
+// Fireworks AI remaining account balance from firectl account get (gateway GetBalance).
+const FIREWORKS_USAGE =
+  '"$HOME/ghq/github.com/kkkaoru/dotfiles/scripts/fireworks-usage.sh" 2>/dev/null';
+// Nexus monthly plan usage from Fireworks nexusPlanUsage.
+const NEXUS_USAGE = '"$HOME/ghq/github.com/kkkaoru/dotfiles/scripts/nexus-usage.sh" 2>/dev/null';
 // Amazon Bedrock, the service Ergo 1.0 is billed through, from Cost Explorer's estimated daily
 // total for the latest complete UTC day.
 const BEDROCK_COST = '"$HOME/ghq/github.com/kkkaoru/dotfiles/scripts/bedrock-cost.sh" 2>/dev/null';
@@ -188,12 +193,44 @@ export function parseColabUsage(stdout) {
   return balance === undefined ? null : [{ text: `${Math.round(Number(balance))}CU` }];
 }
 
-/** `scripts/gateway-cost.sh` -> today's gateway dollars as a single `{ text }`, or null when the
- *  script printed no number (no token, no permission, no answer). The window is the rolling
- *  day the script asks for. */
+/** gateway-usage.sh -> gateway usage as { text } (e.g. $18.20/24h or $334.26/30d), or null when empty. */
 export function parseGatewayCost(stdout) {
-  const cost = Number.parseFloat(stdout);
-  return Number.isFinite(cost) ? [{ text: `$${cost.toFixed(1)}/24h` }] : null;
+  const text = stdout.trim();
+  if (text === "") {
+    return null;
+  }
+  const m = /^\$?([\d.]+)\/(.+)$/u.exec(text);
+  if (m) {
+    return [{ text: "$" + m[1] + "/" + m[2] }];
+  }
+  const cost = Number.parseFloat(text);
+  return Number.isFinite(cost) ? [{ text: "$" + cost + "/24h" }] : null;
+}
+
+/** fireworks-usage.sh -> Fireworks remaining balance text (e.g. $0.00), or null when empty. */
+export function parseFireworksUsage(stdout) {
+  const text = stdout.trim();
+  return text === "" ? null : [{ text }];
+}
+
+/** nexus-usage.sh -> Nexus monthly plan usage as a window, or null when unavailable. */
+export function parseNexusUsage(stdout) {
+  try {
+    const data = JSON.parse(stdout);
+    const monthly = data?.monthly;
+    if (!monthly || typeof monthly.usedPercent !== "number") {
+      return null;
+    }
+    return [
+      {
+        label: "30d",
+        used: Math.round(monthly.usedPercent),
+        ...(monthly.endTime ? { resetsAt: monthly.endTime } : {}),
+      },
+    ];
+  } catch {
+    return null;
+  }
 }
 
 /** `scripts/bedrock-cost.sh` -> Amazon Bedrock's latest complete UTC day in USD, or null when the
@@ -210,10 +247,16 @@ export function parseAwsCost(stdout) {
 // would instead look for in a browser session, and the console fails. Claude is asked for its
 // OAuth meters: its Auto path falls back to the Claude CLI, which hangs here with no cookies.
 const PROVIDERS = [
-  ["icons/claude.svg", false, "claude", codexbar("claude", "oauth"), parseLimits],
+  ["mods/agent-limits/nexus.svg", true, "nexus", ["sh", ["-c", NEXUS_USAGE]], parseNexusUsage],
+  [
+    "mods/agent-limits/fireworks.svg",
+    true,
+    "fireworks",
+    ["sh", ["-c", FIREWORKS_USAGE]],
+    parseFireworksUsage,
+  ],
   ["icons/codex.svg", false, "codex", codexbar("codex", "auto"), parseLimits],
-  ["icons/ollama.svg", true, "ollama", ["sh", ["-c", OLLAMA_BALANCE]], parseOllamaBalance],
-  ["icons/opencode.svg", true, "opencodego", ["sh", ["-c", OPENCODE_GO_USAGE]], parseLimits],
+  ["icons/muse.svg", true, "muse", codexbar("muse", "auto"), parseLimits],
   ["icons/grok.svg", true, "grok", codexbar("grok", "auto"), parseLimits],
   ["icons/antigravity.svg", true, "antigravity", codexbar("antigravity", "auto"), parseAntigravity],
   ["mods/agent-limits/colab.svg", true, "colab", ["sh", ["-c", COLAB_USAGE]], parseColabUsage],
@@ -266,6 +309,7 @@ export default class AgentLimits extends View {
       // and keep only a pool tag such as Antigravity's.
       const prefix = remaining ? label?.replace(/\d+[hd]$/, "") : label;
       return div()
+        .flex_none()
         .text_color(used >= WARN_PERCENT ? t.blocked : t.foreground)
         .child(prefix ? `${prefix}${value}` : value);
     };
@@ -284,10 +328,10 @@ export default class AgentLimits extends View {
     };
     return h_flex()
       .size_full()
-      .px(8)
-      .gap(8)
+      .px(6)
+      .gap(4)
       .items_center()
-      .justify_end()
+      .justify_start()
       .bg(t.chrome)
       .border_t(1)
       .border_color(t.border)
