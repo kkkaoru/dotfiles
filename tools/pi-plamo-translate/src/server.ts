@@ -25,6 +25,8 @@ const READY_TIMEOUT_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 120_000;
 // Readiness lands under a second after the spawn, so a short poll keeps most of that second back.
 const READY_POLL_MS = 50;
+// A probe that never answers must not hold a translation or the readiness deadline forever.
+const HEALTH_TIMEOUT_MS = 3000;
 /**
  * Measured on this Mac with the Swift server: spawn to /v1/models 0.15 s, first inference 0.17 s
  * (it compiles its kernels while loading), later ones 0.04 s; the Python fallback pays 2.8 s on
@@ -144,7 +146,7 @@ function mlxSpec(home: string, port: number, command: string): SpawnSpec {
 
 function llamaSpec(home: string, port: number, command: string): SpawnSpec {
   // Same settings as the my-win service: flash attention off (its Vulkan shader is ~10x slower
-  // on 400-800-token prompts on RDNA 2) and eight slots so concurrent translations batch.
+  // On 400-800-token prompts on RDNA 2) and eight slots so concurrent translations batch.
   return {
     command,
     args: [
@@ -212,6 +214,17 @@ export function isRefused(error: unknown): boolean {
   return Array.isArray(errors) && errors.some((item) => isRefused(item));
 }
 
+/** An aborted probe is a slow or stuck server, not an error worth throwing out of readiness. */
+export function isTimeout(error: unknown): boolean {
+  if (!isRecord(error)) {
+    return false;
+  }
+  const { name, code, cause } = error;
+  return (
+    name === "TimeoutError" || name === "AbortError" || code === "ABORT_ERR" || isTimeout(cause)
+  );
+}
+
 function isUnknownArray(value: unknown): value is readonly unknown[] {
   return Array.isArray(value);
 }
@@ -258,10 +271,12 @@ async function call(
 
 async function healthy(deps: ServerDeps, port: number): Promise<boolean> {
   try {
-    const models = await call(deps, port, "/v1/models");
+    const models = await call(deps, port, "/v1/models", {
+      signal: globalThis.AbortSignal.timeout(HEALTH_TIMEOUT_MS),
+    });
     return models.ok;
   } catch (error: unknown) {
-    if (isRefused(error)) {
+    if (isRefused(error) || isTimeout(error)) {
       return false;
     }
     throw error;
@@ -315,6 +330,7 @@ async function complete(
     call(deps, port, path, {
       method: "POST",
       headers: { "content-type": "application/json" },
+      signal: globalThis.AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       body: JSON.stringify(body),
     });
   const planned = await plan(post, text, lang, MAX_TOKENS);

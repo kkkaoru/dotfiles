@@ -5,6 +5,7 @@ import {
   completionText,
   createServer,
   isRefused,
+  isTimeout,
   SETUP_HINT,
   type Child,
   type ResponseLike,
@@ -136,6 +137,14 @@ test("Windows looks for llama-server.exe", () => {
 
 test("a missing server binary is reported", () => {
   expect(commandSpec("/Users/x", "darwin", 18555, () => false)).toBeUndefined();
+});
+
+test("a timed-out probe is recognized", () => {
+  expect(isTimeout({ name: "TimeoutError" })).toBe(true);
+  expect(isTimeout({ name: "AbortError" })).toBe(true);
+  expect(isTimeout({ code: "ABORT_ERR" })).toBe(true);
+  expect(isTimeout({ cause: { name: "TimeoutError" } })).toBe(true);
+  expect(isTimeout(new Error("other"))).toBe(false);
 });
 
 test("a refused connection is recognized through its cause and aggregate errors", () => {
