@@ -1,0 +1,8 @@
+{
+  "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+  "name": "kkk4oru.sculta-viewer",
+  "version": "0.1.0",
+  "title": "Sculta Viewer",
+  "description": "Browse and view Sculta-rendered previews and GLB models as a native Pi Roam app.",
+  "icon": "image"
+}

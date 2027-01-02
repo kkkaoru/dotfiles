@@ -1,0 +1,44 @@
+/* Matches ~/.config/herdr-app/settings.json (theme dracula, font UDEV Gothic Thin 35NFLG, font_size 13)
+   and ~/.config/herdr-app/themes/dracula.json.
+   Selectors include [data-color-scheme] with !important so Pi Roam's generated light/dark tokens cannot override. */
+:global(html), :global(html[data-color-scheme]), :global(html[data-color-scheme="dark"]), :global(html[data-color-scheme="light"]) {
+  color-scheme: dark !important;
+  font-size: 13px !important;
+  --primitive-font-family-sans-serif: "UDEV Gothic Thin 35NFLG", "UDEV Gothic", ui-sans-serif, system-ui, sans-serif !important;
+  --semantic-font-family-ui: "UDEV Gothic Thin 35NFLG", "UDEV Gothic", ui-sans-serif, system-ui, sans-serif !important;
+  --semantic-font-family-prose: "UDEV Gothic Thin 35NFLG", "UDEV Gothic", ui-sans-serif, system-ui, sans-serif !important;
+  --semantic-color-background-canvas: #282a36 !important;
+  --semantic-color-background-surface: #282a36 !important;
+  --semantic-color-background-elevated: #282a36 !important;
+  --semantic-color-background-scrim: rgba(33, 34, 44, 0.72) !important;
+  --semantic-color-background-fill-secondary: #44475a !important;
+  --semantic-color-background-fill-tertiary: #44475a !important;
+  --semantic-color-background-fill-ghost-neutral-hover: rgba(189, 147, 249, 0.12) !important;
+  --semantic-color-background-fill-ghost-neutral-active: rgba(189, 147, 249, 0.2) !important;
+  --semantic-color-background-fill-ghost-hover: rgba(189, 147, 249, 0.12) !important;
+  --semantic-color-background-fill-ghost-active: rgba(189, 147, 249, 0.2) !important;
+  --semantic-color-text-primary: #f8f8f2 !important;
+  --semantic-color-text-secondary: #6272a4 !important;
+  --semantic-color-text-tertiary: #6272a4 !important;
+  --semantic-color-text-link: #8be9fd !important;
+  --semantic-color-text-negative: #ff5555 !important;
+  --semantic-color-text-positive: #50fa7b !important;
+  --semantic-color-text-warning: #f1fa8c !important;
+  --semantic-color-border-primary: #6272a4 !important;
+  --semantic-color-border-secondary: #44475a !important;
+  --semantic-color-icon-primary: #f8f8f2 !important;
+  --semantic-color-icon-secondary: #6272a4 !important;
+  --semantic-color-icon-accent: #bd93f9 !important;
+  --semantic-color-accent-primary: #bd93f9 !important;
+  --semantic-color-accent-foreground: #282a36 !important;
+}
+:global(::selection) {
+  background: #44475a !important;
+  color: #f8f8f2 !important;
+}
+:global(body) {
+  background: #282a36 !important;
+  color: #f8f8f2 !important;
+  font-family: "UDEV Gothic Thin 35NFLG", "UDEV Gothic", ui-sans-serif, system-ui, sans-serif !important;
+  font-size: 13px !important;
+}

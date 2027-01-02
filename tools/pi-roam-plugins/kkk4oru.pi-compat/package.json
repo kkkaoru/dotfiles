@@ -1,0 +1,16 @@
+{
+  "name": "kkk4oru-pi-compat",
+  "version": "0.1.0",
+  "description": "Native Pi Roam plugin exposing Pi extension tools/commands and local PLaMo translation.",
+  "keywords": [
+    "pi-roam-plugin"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=26.15.1"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-roam": "^1.12.0"
+  }
+}

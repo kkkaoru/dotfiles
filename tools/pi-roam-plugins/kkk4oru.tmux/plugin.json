@@ -1,0 +1,10 @@
+{
+  "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+  "name": "kkk4oru.tmux",
+  "version": "0.1.0",
+  "title": "Pi Tmux",
+  "description": "Native Pi Roam plugin for detached tmux jobs with pi-durable state and check-ins.",
+  "requires": [
+    "pi.harness"
+  ]
+}

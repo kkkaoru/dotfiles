@@ -226,6 +226,17 @@ for package in pi-effort-manager pi-plamo-translate pi-my-gemini-api pi-my-cline
     link_path "$package_path" "${DOTPATH}/.pi/agent/packages/${package}"
   fi
 done
+# Native Pi Roam plugins and helper live in tools/ and are linked into Pi Roam's plugin root.
+mkdir -p "${HOME}/.config/pi/plugins"
+for plugin in kkk4oru.custom kkk4oru.pi-compat kkk4oru.sculta-viewer kkk4oru.agent-loops kkk4oru.tmux; do
+  plugin_path="${DOTPATH}/tools/pi-roam-plugins/${plugin}"
+  if [ -d "$plugin_path" ]; then
+    link_path "$plugin_path" "${HOME}/.config/pi/plugins/${plugin}"
+  fi
+done
+if [ -d "${DOTPATH}/tools/pi-native-bridge" ]; then
+  link_path "${DOTPATH}/tools/pi-native-bridge" "${HOME}/.config/pi/pi-native-bridge"
+fi
 # Git 2.54+ config-based hooks invoke this stable per-user path from every repository.
 mkdir -p "${HOME}/.local/bin"
 link_path "${DOTPATH}/tools/git-hooks/dotfiles-git-quality" \

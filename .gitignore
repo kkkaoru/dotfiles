@@ -291,3 +291,7 @@ logs/
 
 # Spotlight's "do not index" marker is created by macOS in whatever directory is scoped.
 .metadata_never_index
+
+# Pi Roam native bridge runtime state and generated manifest.
+tools/pi-native-bridge/bridge.log
+tools/pi-native-bridge/accessibility.json

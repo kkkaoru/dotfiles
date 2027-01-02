@@ -1,0 +1,10 @@
+{
+  "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+  "name": "kkk4oru.agent-loops",
+  "version": "0.1.0",
+  "title": "Pi Roam Agent Loops",
+  "description": "Native Pi Roam goals, loops, and timelines backed by pi-durable, with a Pi Roam integration history UI.",
+  "requires": [
+    "pi.harness"
+  ]
+}

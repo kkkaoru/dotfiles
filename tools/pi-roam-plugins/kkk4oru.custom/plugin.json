@@ -1,0 +1,7 @@
+{
+  "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+  "name": "kkk4oru.custom",
+  "version": "0.1.0",
+  "title": "Kaoru customizations",
+  "description": "Dracula theme, UDEV Gothic font, title-bar clock and keybindings inspired by herdr-app and Zed."
+}

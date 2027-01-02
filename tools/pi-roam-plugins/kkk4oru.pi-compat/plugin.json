@@ -1,0 +1,10 @@
+{
+  "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+  "name": "kkk4oru.pi-compat",
+  "version": "0.1.0",
+  "title": "Pi compatibility tools",
+  "description": "Native Pi Roam plugin exposing Pi extension tools/commands and local PLaMo translation.",
+  "requires": [
+    "pi.harness"
+  ]
+}
